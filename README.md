@@ -77,3 +77,8 @@ should be a quick operation since dependency installation is cached.
  [1]: http://moonscript.org
  [2]: http://olivinelabs.com/busted/
 
+
+## See also
+
+[Lua Virtualizer](https://www.pelock.com/products/lua-virtualizer) — protect OpenResty/Lapis application Lua at rest.
+
