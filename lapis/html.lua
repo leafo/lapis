@@ -436,6 +436,51 @@ do
       self.old_env = before
       return unpack(out)
     end,
+    attr = function(self, name, value)
+      local _exp_0 = type(value)
+      if "nil" == _exp_0 then
+        local _scrap_0 = nil
+      elseif "boolean" == _exp_0 then
+        if value then
+          self:write(" ", name)
+        end
+      else
+        if type(value) == "table" and name == "class" then
+          value = classnames(value)
+          if value == "" then
+            return 
+          end
+        else
+          value = tostring(value)
+        end
+        self:write(" ", name, '="', escape(value), '"')
+      end
+    end,
+    hold = function(self, first, ...)
+      local count = select("#", ...)
+      if count == 0 then
+        return first
+      else
+        return first, {
+          n = count,
+          ...
+        }
+      end
+    end,
+    write_held = function(self, first, extra)
+      if extra then
+        return self:write(first, unpack(extra, 1, extra.n))
+      else
+        return self:write(first)
+      end
+    end,
+    write_escaped_held = function(self, first, extra)
+      if extra then
+        return self:write_escaped(first, unpack(extra, 1, extra.n))
+      else
+        return self:write_escaped(first)
+      end
+    end,
     write_escaped = function(self, thing, next_thing, ...)
       local _exp_0 = type(thing)
       if "string" == _exp_0 then
@@ -626,6 +671,7 @@ do
       return true
     end,
     render = function(self, buffer, ...)
+      local old_buffer = rawget(self, "_buffer")
       if buffer.__class == Buffer then
         self._buffer = buffer
       else
@@ -675,6 +721,7 @@ do
       self:content(...)
       setmetatable(self, meta)
       self._buffer.widget = old_widget
+      self._buffer = old_buffer
     end
   }
   _base_0.__index = _base_0

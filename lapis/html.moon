@@ -257,6 +257,47 @@ class Buffer
     @old_env = before
     unpack out
 
+  -- write a single attribute, used by code from the widget optimizer. The
+  -- name is trusted, it's validated at compile time
+  attr: (name, value) =>
+    switch type value
+      when "nil"
+        nil
+      when "boolean"
+        @write " ", name if value
+      else
+        if type(value) == "table" and name == "class"
+          value = classnames value
+          return if value == ""
+        else
+          value = tostring value
+
+        @write " ", name, '="', escape(value), '"'
+
+    return
+
+  -- hold, write_held and write_escaped_held are used by code from the widget
+  -- optimizer to keep every value returned by an expression that was
+  -- evaluated before the tag around it was written
+  hold: (first, ...) =>
+    count = select "#", ...
+    if count == 0
+      first
+    else
+      first, { n: count, ... }
+
+  write_held: (first, extra) =>
+    if extra
+      @write first, unpack extra, 1, extra.n
+    else
+      @write first
+
+  write_escaped_held: (first, extra) =>
+    if extra
+      @write_escaped first, unpack extra, 1, extra.n
+    else
+      @write_escaped first
+
   write_escaped: (thing, next_thing, ...) =>
     switch type thing
       when "string"
@@ -468,6 +509,8 @@ class Widget
 
 
   render: (buffer, ...) =>
+    old_buffer = rawget @, "_buffer"
+
     @_buffer = if buffer.__class == Buffer
       buffer
     else
@@ -515,6 +558,7 @@ class Widget
     setmetatable @, meta
 
     @_buffer.widget = old_widget
+    @_buffer = old_buffer
     return -- return nothing
 
 { :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :CONTENT_FOR_PREFIX }
