@@ -414,6 +414,8 @@ title_case = (str) ->
 ---@param ... string|table Module prefixes to search, optionally ending with existing table
 ---@return table autoloader Loads modules on first access
 autoload = do
+  MAX_AUTOLOAD_MISSES = 256
+
   try_require = (mod_name) ->
     local mod
     success, err = pcall ->
@@ -435,7 +437,15 @@ autoload = do
 
     assert next(prefixes), "missing prefixes for autoload"
 
+    -- names that failed to load are remembered in a fixed size ring so repeat
+    -- lookups skip the module search
+    missing = {}
+    miss_names = {}
+    miss_idx = 0
+
     setmetatable t, __index: (mod_name) =>
+      return nil if missing[mod_name]
+
       local mod
 
       for prefix in *prefixes
@@ -446,7 +456,16 @@ autoload = do
 
         break if mod
 
-      @[mod_name] = mod
+      if mod
+        @[mod_name] = mod
+      else
+        miss_idx = miss_idx % MAX_AUTOLOAD_MISSES + 1
+        if old_name = miss_names[miss_idx]
+          missing[old_name] = nil
+
+        miss_names[miss_idx] = mod_name
+        missing[mod_name] = true
+
       mod
 
 ---Create a table that auto-generates its content using a function

@@ -588,6 +588,18 @@ describe "lapis.util", ->
     assert.equal "yeah", mod.hello_world
     assert.equal "yeah", mod.HelloWorld
 
+  it "should remember a bounded number of autoload misses", ->
+    mod = util.autoload "things"
+    assert.equal nil, mod.late_thing
+
+    package.loaded["things.late_thing"] = "late"
+    assert.equal nil, mod.late_thing
+
+    for i=1,256
+      assert.equal nil, mod["not_here_#{i}"]
+
+    assert.equal "late", mod.late_thing
+
   it "should singularize words", ->
     words = {
       {"banks", "bank"}

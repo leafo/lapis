@@ -449,6 +449,7 @@ title_case = function(str)
   end))
 end
 do
+  local MAX_AUTOLOAD_MISSES = 256
   local try_require
   try_require = function(mod_name)
     local mod
@@ -473,8 +474,14 @@ do
       t = { }
     end
     assert(next(prefixes), "missing prefixes for autoload")
+    local missing = { }
+    local miss_names = { }
+    local miss_idx = 0
     return setmetatable(t, {
       __index = function(self, mod_name)
+        if missing[mod_name] then
+          return nil
+        end
         local mod
         for _index_0 = 1, #prefixes do
           local prefix = prefixes[_index_0]
@@ -486,7 +493,19 @@ do
             break
           end
         end
-        self[mod_name] = mod
+        if mod then
+          self[mod_name] = mod
+        else
+          miss_idx = miss_idx % MAX_AUTOLOAD_MISSES + 1
+          do
+            local old_name = miss_names[miss_idx]
+            if old_name then
+              missing[old_name] = nil
+            end
+          end
+          miss_names[miss_idx] = mod_name
+          missing[mod_name] = true
+        end
         return mod
       end
     })
