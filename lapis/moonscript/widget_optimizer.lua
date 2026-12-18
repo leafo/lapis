@@ -1,5 +1,6 @@
 local escape
 escape = require("lapis.html").escape
+local compile = require("moonscript.compile")
 local loadstring = loadstring or load
 local unpack = unpack or table.unpack
 local VOID_TAGS
@@ -149,6 +150,39 @@ end
 local INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
 local MAX_TEMPS = 100
 local MAX_FUNCTION_LOCALS = 150
+local MIN_INLINE_BUDGET = 40
+local MAX_FUNCTION_NODES = 7500
+local inlinable
+local function_size
+do
+  local count
+  count = function(node, with_blocks)
+    if not (type(node) == "table") then
+      return 0
+    end
+    if node[1] == "fndef" and (node[4] == "slim" or node[4] == "fat") then
+      if not (with_blocks and inlinable(node)) then
+        return 1
+      end
+    end
+    local size = node[1] == "class" and 40 or 1
+    for k, v in pairs(node) do
+      if type(k) == "number" and k > 0 then
+        size = size + (function()
+          if type(v) == "string" and k > 1 then
+            return 1
+          else
+            return count(v, with_blocks)
+          end
+        end)()
+      end
+    end
+    return size
+  end
+  function_size = function(fn, with_blocks)
+    return count(fn[5], with_blocks)
+  end
+end
 local estimate_locals
 do
   local count_refs
@@ -167,6 +201,42 @@ do
     end
     return count
   end
+  local count_tables
+  count_tables = function(node)
+    if not (type(node) == "table") then
+      return 0
+    end
+    local count = node[1] == "table" and 1 or 0
+    for k, v in pairs(node) do
+      if type(k) == "number" and k > 0 then
+        count = count + count_tables(v)
+      end
+    end
+    return count
+  end
+  local STATEMENTS
+  do
+    local _tbl_0 = { }
+    local _list_0 = {
+      "assign",
+      "update",
+      "import",
+      "local",
+      "export",
+      "declare",
+      "declare_with_shadows",
+      "return",
+      "break",
+      "continue",
+      "class",
+      "comment"
+    }
+    for _index_0 = 1, #_list_0 do
+      local name = _list_0[_index_0]
+      _tbl_0[name] = true
+    end
+    STATEMENTS = _tbl_0
+  end
   local walk
   walk = function(node)
     if not (type(node) == "table") then
@@ -181,7 +251,7 @@ do
       end
     elseif "assign" == _exp_0 then
       if type(a) == "table" and type(b) == "table" then
-        count = count + count_refs(a)
+        count = count + (count_refs(a) + count_tables(a))
       end
     elseif "import" == _exp_0 or "local" == _exp_0 or "declare_with_shadows" == _exp_0 or "declare" == _exp_0 then
       if type(a) == "table" then
@@ -193,7 +263,7 @@ do
       end
     elseif "foreach" == _exp_0 then
       if type(a) == "table" and type(b) == "table" then
-        count = count + (count_refs(a) + #a + 5)
+        count = count + (count_refs(a) + count_tables(a) + #a + 8)
       end
     elseif "with" == _exp_0 or "switch" == _exp_0 or "comprehension" == _exp_0 or "tblcomprehension" == _exp_0 or "class" == _exp_0 or "if" == _exp_0 or "unless" == _exp_0 then
       count = count + 3
@@ -205,14 +275,126 @@ do
     end
     return count
   end
-  estimate_locals = function(fn)
-    local count = #fn[2] + 1
-    local _list_0 = fn[5]
-    for _index_0 = 1, #_list_0 do
-      local stm = _list_0[_index_0]
-      count = count + walk(stm)
+  local peak
+  local statement
+  statement = function(stm, is_tag_call)
+    if not (type(stm) == "table") then
+      return 0, 0
     end
-    return count
+    local _exp_0 = stm[1]
+    if "if" == _exp_0 or "unless" == _exp_0 then
+      local own = walk(stm[2])
+      local inner = peak(stm[3], is_tag_call)
+      for i = 4, #stm do
+        local _continue_0 = false
+        repeat
+          local clause = stm[i]
+          if not (type(clause) == "table") then
+            _continue_0 = true
+            break
+          end
+          local _exp_1 = clause[1]
+          if "elseif" == _exp_1 then
+            own = own + walk(clause[2])
+            inner = math.max(inner, peak(clause[3], is_tag_call))
+          elseif "else" == _exp_1 then
+            inner = math.max(inner, peak(clause[2], is_tag_call))
+          else
+            own = own + walk(clause)
+          end
+          _continue_0 = true
+        until true
+        if not _continue_0 then
+          break
+        end
+      end
+      return own, inner
+    elseif "for" == _exp_0 then
+      return 0, 5 + walk(stm[3]) + peak(stm[4], is_tag_call)
+    elseif "foreach" == _exp_0 then
+      local names = stm[2]
+      local count = type(names) == "table" and count_refs(names) + count_tables(names) + #names or 0
+      return 3, count + 5 + walk(stm[3]) + peak(stm[4], is_tag_call)
+    elseif "while" == _exp_0 then
+      return walk(stm[2]), peak(stm[3], is_tag_call)
+    elseif "with" == _exp_0 then
+      return 0, 3 + walk(stm[2]) + peak(stm[3], is_tag_call)
+    elseif "do" == _exp_0 then
+      return 0, peak(stm[2], is_tag_call)
+    elseif "switch" == _exp_0 then
+      local own = 3 + walk(stm[2])
+      local inner = 0
+      if type(stm[3]) == "table" then
+        local _list_0 = stm[3]
+        for _index_0 = 1, #_list_0 do
+          local _continue_0 = false
+          repeat
+            local clause = _list_0[_index_0]
+            if not (type(clause) == "table") then
+              _continue_0 = true
+              break
+            end
+            local _exp_1 = clause[1]
+            if "case" == _exp_1 then
+              own = own + walk(clause[2])
+              inner = math.max(inner, peak(clause[3], is_tag_call))
+            elseif "else" == _exp_1 then
+              inner = math.max(inner, peak(clause[2], is_tag_call))
+            else
+              own = own + walk(clause)
+            end
+            _continue_0 = true
+          until true
+          if not _continue_0 then
+            break
+          end
+        end
+      end
+      return own, inner
+    elseif "decorated" == _exp_0 then
+      local own, inner = statement(stm[2], is_tag_call)
+      return own + 3 + walk(stm[3]), inner
+    elseif "chain" == _exp_0 then
+      if is_tag_call and is_tag_call(stm) then
+        local own, inner = 0, 0
+        local _list_0 = stm[3][2]
+        for _index_0 = 1, #_list_0 do
+          local arg = _list_0[_index_0]
+          if inlinable(arg) then
+            inner = math.max(inner, peak(arg[5], is_tag_call))
+          else
+            own = own + walk(arg)
+          end
+        end
+        return own, inner
+      elseif type(stm[#stm]) == "table" and stm[#stm][1] == "call" then
+        return walk(stm), 0
+      else
+        return 1 + walk(stm), 0
+      end
+    else
+      if STATEMENTS[stm[1]] then
+        return walk(stm), 0
+      else
+        return 1 + walk(stm), 0
+      end
+    end
+  end
+  peak = function(stms, is_tag_call)
+    if not (type(stms) == "table" and type(stms[1]) ~= "string") then
+      return walk(stms)
+    end
+    local declared, most = 0, 0
+    for _index_0 = 1, #stms do
+      local stm = stms[_index_0]
+      local own, inner = statement(stm, is_tag_call)
+      most = math.max(most, declared + own + inner)
+      declared = declared + own
+    end
+    return most
+  end
+  estimate_locals = function(fn, is_tag_call)
+    return #fn[2] + 1 + peak(fn[5], is_tag_call)
   end
 end
 local is_node
@@ -355,7 +537,6 @@ string_literal_value = function(node)
   if not (is_node(node, "string") and #node == 3 and type(node[3]) == "string") then
     return nil
   end
-  local compile = require("moonscript.compile")
   local code = compile.tree({
     {
       "return",
@@ -454,15 +635,87 @@ local is_block
 is_block = function(node)
   return is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
 end
+do
+  local leaves_scope
+  leaves_scope = function(node, in_loop)
+    if not (type(node) == "table") then
+      return false
+    end
+    local _exp_0 = node[1]
+    if "return" == _exp_0 or "export" == _exp_0 then
+      return true
+    elseif "break" == _exp_0 or "continue" == _exp_0 then
+      if not (in_loop) then
+        return true
+      end
+    elseif "for" == _exp_0 or "foreach" == _exp_0 or "while" == _exp_0 then
+      in_loop = true
+    elseif "fndef" == _exp_0 then
+      return false
+    end
+    local is_string = node[1] == "string"
+    for k, v in pairs(node) do
+      local _continue_0 = false
+      repeat
+        if not (type(k) == "number" and k > 0) then
+          _continue_0 = true
+          break
+        end
+        if type(v) == "table" then
+          if leaves_scope(v, in_loop) then
+            return true
+          end
+        elseif v == "..." and not is_string then
+          return true
+        end
+        _continue_0 = true
+      until true
+      if not _continue_0 then
+        break
+      end
+    end
+    return false
+  end
+  inlinable = function(node)
+    if not (is_block(node)) then
+      return false
+    end
+    if not (type(node[3]) == "table" and #node[3] == 0) then
+      return false
+    end
+    if not (type(node[5]) == "table") then
+      return false
+    end
+    local _list_0 = node[5]
+    for _index_0 = 1, #_list_0 do
+      local stm = _list_0[_index_0]
+      if leaves_scope(stm) then
+        return false
+      end
+    end
+    return true
+  end
+end
 local Lowering
 do
   local _class_0
   local _base_0 = {
     function_body = function(self, fn)
-      local outer_budget = self.temp_budget
-      self.temp_budget = math.min(MAX_TEMPS, MAX_FUNCTION_LOCALS - estimate_locals(fn))
+      local outer_budget, outer_inline, outer_buffer = self.temp_budget, self.inline, self.buffer_name
+      self.buffer_name = nil
+      local budget = MAX_FUNCTION_LOCALS - estimate_locals(fn, function(stm)
+        return self:tag_name(stm) ~= nil
+      end)
+      self.inline = self.allow_inline and budget >= MIN_INLINE_BUDGET and function_size(fn, true) <= MAX_FUNCTION_NODES
+      if not (self.inline) then
+        budget = MAX_FUNCTION_LOCALS - estimate_locals(fn)
+      end
+      self.temp_budget = math.min(MAX_TEMPS, budget)
+      if function_size(fn) > MAX_FUNCTION_NODES then
+        self.temp_budget = 0
+      end
       fn[5] = self:statements(fn[5])
-      self.temp_budget = outer_budget
+      self.temp_budget, self.inline, self.buffer_name = outer_budget, outer_inline, outer_buffer
     end,
     temp_name = function(self)
       while true do
@@ -645,6 +898,29 @@ do
         end
       end
       local void = is_element and VOID_TAGS[name]
+      local values
+      do
+        local _accum_0 = { }
+        local _len_0 = 1
+        for _index_0 = 1, #contents do
+          local arg = contents[_index_0]
+          _accum_0[_len_0] = literal_value(arg) or false
+          _len_0 = _len_0 + 1
+        end
+        values = _accum_0
+      end
+      local inline = self.inline and is_element and not void
+      if inline then
+        inline = false
+        for i, arg in ipairs(contents) do
+          if inlinable(arg) then
+            inline = true
+          elseif not values[i] then
+            inline = false
+            break
+          end
+        end
+      end
       if void and #contents == 0 then
         table.insert(writes, {
           "static",
@@ -672,7 +948,7 @@ do
         repeat
           do
             do
-              local value = literal_value(arg)
+              local value = values[i]
               if value then
                 table.insert(writes, {
                   "static",
@@ -681,6 +957,14 @@ do
                 _continue_0 = true
                 break
               end
+            end
+            if inline then
+              table.insert(writes, {
+                "block",
+                arg[5]
+              })
+              _continue_0 = true
+              break
             end
             local rest
             do
@@ -784,7 +1068,7 @@ do
       local buffer_calls = 0
       for _index_0 = 1, #merged do
         local op = merged[_index_0]
-        if not (op[1] == "eval") then
+        if not (op[1] == "eval" or op[1] == "block") then
           buffer_calls = buffer_calls + 1
         end
       end
@@ -793,8 +1077,21 @@ do
         "_buffer",
         [-1] = pos
       }
+      local outer_buffer = self.buffer_name and {
+        "ref",
+        self.buffer_name,
+        [-1] = pos
+      }
       local buffer
-      if buffer_calls > 1 then
+      if ops.buffer_name then
+        buffer = {
+          "ref",
+          ops.buffer_name,
+          [-1] = pos
+        }
+      elseif outer_buffer then
+        buffer = outer_buffer
+      elseif buffer_calls > 1 then
         buffer = {
           "ref",
           self:temp_name(),
@@ -820,14 +1117,14 @@ do
         }
       end
       local out = { }
-      if not (buffer == self_buffer) then
+      if not (buffer == self_buffer or buffer == outer_buffer) then
         table.insert(out, {
           "assign",
           {
             buffer
           },
           {
-            self_buffer
+            outer_buffer or self_buffer
           },
           [-1] = pos
         })
@@ -882,6 +1179,12 @@ do
               string_node(op[2], pos),
               op[3]
             })
+          elseif "block" == _exp_0 then
+            return {
+              "do",
+              op[2],
+              [-1] = pos
+            }
           elseif "escaped" == _exp_0 or "raw" == _exp_0 then
             local write
             if op[4] then
@@ -930,11 +1233,27 @@ do
       end
       return count
     end,
-    blocks = function(self, ops)
+    blocks = function(self, ops, used, group)
+      if used == nil then
+        used = 0
+      end
+      if group == nil then
+        group = ops
+      end
       for _index_0 = 1, #ops do
         local op = ops[_index_0]
         local _exp_0 = op[1]
-        if "eval" == _exp_0 then
+        if "block" == _exp_0 then
+          local outer_budget, outer_buffer = self.temp_budget, self.buffer_name
+          self.temp_budget = self.temp_budget - (used + self:count_temps(ops) + 1)
+          if not (self.buffer_name) then
+            group.buffer_name = group.buffer_name or self:temp_name()
+            self.buffer_name = group.buffer_name
+          end
+          op[2] = self:statements(op[2])
+          self.temp_budget, self.buffer_name = outer_budget, outer_buffer
+          self.inlined_count = self.inlined_count + 1
+        elseif "eval" == _exp_0 then
           if is_block(op[3]) then
             self:function_body(op[3])
           end
@@ -973,10 +1292,10 @@ do
             _continue_0 = true
             break
           end
-          self:blocks(ops)
           if pending and self:count_temps(pending) + self:count_temps(ops) + 1 > self.temp_budget then
             flush()
           end
+          self:blocks(ops, pending and self:count_temps(pending) or 0, pending or ops)
           if pending then
             for _index_1 = 1, #ops do
               local op = ops[_index_1]
@@ -1095,11 +1414,16 @@ do
   }
   _base_0.__index = _base_0
   _class_0 = setmetatable({
-    __init = function(self, bound_names, used_names)
-      self.bound_names, self.used_names = bound_names, used_names
+    __init = function(self, bound_names, used_names, allow_inline)
+      if allow_inline == nil then
+        allow_inline = true
+      end
+      self.bound_names, self.used_names, self.allow_inline = bound_names, used_names, allow_inline
       self.temp_count = 0
       self.lowered_count = 0
       self.temp_budget = 0
+      self.inline = false
+      self.inlined_count = 0
     end,
     __base = _base_0,
     __name = "Lowering"
@@ -1114,8 +1438,8 @@ do
   _base_0.__class = _class_0
   Lowering = _class_0
 end
-local optimize
-optimize = function(tree, opts)
+local lower_tree
+lower_tree = function(tree, opts, allow_inline)
   local bound_names = collect_bound_names(tree)
   if opts and opts.skip then
     local _list_0 = opts.skip
@@ -1124,14 +1448,56 @@ optimize = function(tree, opts)
       bound_names[name] = true
     end
   end
-  local lowering = Lowering(bound_names, collect_used_names(tree))
+  local lowering = Lowering(bound_names, collect_used_names(tree), allow_inline)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1] then
       lowering:class_body(stm[4])
     end
   end
-  return tree, lowering.lowered_count
+  return tree, lowering.lowered_count, lowering.inlined_count
+end
+local copy_tree
+copy_tree = function(node)
+  if not (type(node) == "table") then
+    return node
+  end
+  return setmetatable((function()
+    local _tbl_0 = { }
+    for k, v in pairs(node) do
+      _tbl_0[k] = copy_tree(v)
+    end
+    return _tbl_0
+  end)(), getmetatable(node))
+end
+local loads
+loads = function(tree)
+  local ok, code = pcall(compile.tree, copy_tree(tree))
+  if not (ok and code) then
+    return false
+  end
+  return loadstring(code) ~= nil
+end
+local optimize
+optimize = function(tree, opts)
+  if opts and opts.verify == false then
+    return lower_tree(tree, opts, true)
+  end
+  local _list_0 = {
+    true,
+    false
+  }
+  for _index_0 = 1, #_list_0 do
+    local allow_inline = _list_0[_index_0]
+    local out, lowered, inlined = lower_tree(copy_tree(tree), opts, allow_inline)
+    if lowered == 0 then
+      return tree, 0, 0
+    end
+    if loads(out) then
+      return out, lowered, inlined
+    end
+  end
+  return tree, 0, 0
 end
 return setmetatable({
   configure = function(opts)

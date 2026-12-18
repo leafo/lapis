@@ -6,6 +6,10 @@
 -- string `<a class="title"`, a runtime attribute write for href, and an
 -- escaped write of name.
 --
+-- A block passed as the content of an element is moved into the method, so
+-- `div class: "a", -> span "b"` runs the body between the write of the open
+-- tag and the write of the close tag without creating a function.
+--
 -- Only statements inside instance methods of classes that have a parent are
 -- rewritten, along with the control flow and tag blocks nested in them.
 -- Anything that isn't understood is left for the regular builder.
@@ -24,6 +28,8 @@
 --     require("lapis.moonscript.widget_optimizer").configure skip: {"time"}
 
 import escape from require "lapis.html"
+
+compile = require "moonscript.compile"
 
 loadstring = loadstring or load
 unpack = unpack or table.unpack
@@ -58,12 +64,48 @@ INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
 -- temporaries are locals of the block they are emitted in
 MAX_TEMPS = 100
 
--- Lua allows 200 locals in a function. Temporaries are only added while the
--- estimated count for the function stays under this
+-- Lua allows 200 locals in scope at once in a function. Temporaries are only
+-- added while the estimate for the function stays under this
 MAX_FUNCTION_LOCALS = 150
 
--- an upper estimate of the locals the compiled function will have, counting
--- the hidden ones MoonScript adds for loops, comprehensions and the like
+-- blocks are only moved into a function that has this much room left
+MIN_INLINE_BUDGET = 40
+
+-- LuaJIT can't jump over more than 32768 instructions, so a loop or
+-- conditional can't hold more code than that. Lowered code has more
+-- instructions than the builder call it replaces, and a block that is moved
+-- adds its code to the function around it. Functions with more syntax nodes
+-- than this are left alone
+MAX_FUNCTION_NODES = 7500
+
+local inlinable
+
+-- how many syntax nodes are in a function, counting the blocks that would be
+-- moved into it when with_blocks is set
+function_size = do
+  count = (node, with_blocks) ->
+    return 0 unless type(node) == "table"
+
+    if node[1] == "fndef" and (node[4] == "slim" or node[4] == "fat")
+      return 1 unless with_blocks and inlinable node
+
+    -- a class compiles to far more code than its node count suggests
+    size = node[1] == "class" and 40 or 1
+    for k, v in pairs node
+      if type(k) == "number" and k > 0
+        size += if type(v) == "string" and k > 1
+          1
+        else
+          count v, with_blocks
+    size
+
+  (fn, with_blocks) ->
+    count fn[5], with_blocks
+
+-- an upper estimate of how many locals are in scope at once in the compiled
+-- function, counting the hidden ones MoonScript adds for loops,
+-- comprehensions and the like. is_tag_call is passed when blocks given to tag
+-- calls will be moved into the function
 estimate_locals = do
   count_refs = (node) ->
     return 0 unless type(node) == "table"
@@ -74,6 +116,22 @@ estimate_locals = do
       if type(k) == "number" and k > 0
         count += count_refs v
     count
+
+  count_tables = (node) ->
+    return 0 unless type(node) == "table"
+
+    count = node[1] == "table" and 1 or 0
+    for k, v in pairs node
+      if type(k) == "number" and k > 0
+        count += count_tables v
+    count
+
+  -- statements that don't have a value. Any other statement is an expression,
+  -- which is stored in a hidden local unless it's a call
+  STATEMENTS = {name, true for name in *{
+    "assign", "update", "import", "local", "export", "declare",
+    "declare_with_shadows", "return", "break", "continue", "class", "comment"
+  }}
 
   walk = (node) ->
     return 0 unless type(node) == "table"
@@ -88,7 +146,8 @@ estimate_locals = do
           return 0
       when "assign"
         if type(a) == "table" and type(b) == "table"
-          count += count_refs a
+          -- a destructuring assignment stores its value in a hidden local
+          count += count_refs(a) + count_tables a
       when "import", "local", "declare_with_shadows", "declare"
         if type(a) == "table"
           count += #a + 1
@@ -97,7 +156,7 @@ estimate_locals = do
           count += 5
       when "foreach"
         if type(a) == "table" and type(b) == "table"
-          count += count_refs(a) + #a + 5
+          count += count_refs(a) + count_tables(a) + #a + 8
       when "with", "switch", "comprehension", "tblcomprehension", "class", "if", "unless"
         count += 3
 
@@ -107,11 +166,93 @@ estimate_locals = do
 
     count
 
-  (fn) ->
-    count = #fn[2] + 1
-    for stm in *fn[5]
-      count += walk stm
-    count
+  local peak
+
+  -- the locals a statement adds to the scope it is in, and the most that are
+  -- in scope at once inside of it
+  statement = (stm, is_tag_call) ->
+    return 0, 0 unless type(stm) == "table"
+
+    switch stm[1]
+      when "if", "unless"
+        own = walk stm[2]
+        inner = peak stm[3], is_tag_call
+        for i=4,#stm
+          clause = stm[i]
+          continue unless type(clause) == "table"
+          switch clause[1]
+            when "elseif"
+              own += walk clause[2]
+              inner = math.max inner, peak clause[3], is_tag_call
+            when "else"
+              inner = math.max inner, peak clause[2], is_tag_call
+            else
+              own += walk clause
+        own, inner
+      when "for"
+        0, 5 + walk(stm[3]) + peak stm[4], is_tag_call
+      when "foreach"
+        names = stm[2]
+        count = type(names) == "table" and count_refs(names) + count_tables(names) + #names or 0
+        -- the list that is looped over and its bounds stay in scope after
+        -- the loop
+        3, count + 5 + walk(stm[3]) + peak stm[4], is_tag_call
+      when "while"
+        walk(stm[2]), peak stm[3], is_tag_call
+      when "with"
+        0, 3 + walk(stm[2]) + peak stm[3], is_tag_call
+      when "do"
+        0, peak stm[2], is_tag_call
+      when "switch"
+        own = 3 + walk stm[2]
+        inner = 0
+        if type(stm[3]) == "table"
+          for clause in *stm[3]
+            continue unless type(clause) == "table"
+            switch clause[1]
+              when "case"
+                own += walk clause[2]
+                inner = math.max inner, peak clause[3], is_tag_call
+              when "else"
+                inner = math.max inner, peak clause[2], is_tag_call
+              else
+                own += walk clause
+        own, inner
+      when "decorated"
+        own, inner = statement stm[2], is_tag_call
+        own + 3 + walk(stm[3]), inner
+      when "chain"
+        if is_tag_call and is_tag_call stm
+          own, inner = 0, 0
+          for arg in *stm[3][2]
+            if inlinable arg
+              inner = math.max inner, peak arg[5], is_tag_call
+            else
+              own += walk arg
+          own, inner
+        elseif type(stm[#stm]) == "table" and stm[#stm][1] == "call"
+          walk(stm), 0
+        else
+          1 + walk(stm), 0
+      else
+        if STATEMENTS[stm[1]]
+          walk(stm), 0
+        else
+          1 + walk(stm), 0
+
+  peak = (stms, is_tag_call) ->
+    return walk(stms) unless type(stms) == "table" and type(stms[1]) != "string"
+
+    declared, most = 0, 0
+    for stm in *stms
+      own, inner = statement stm, is_tag_call
+      most = math.max most, declared + own + inner
+      declared += own
+
+    most
+
+  (fn, is_tag_call) ->
+    #fn[2] + 1 + peak fn[5], is_tag_call
 
 is_node = (node, kind) ->
   type(node) == "table" and node[1] == kind
@@ -211,7 +352,6 @@ collect_used_names = do
 string_literal_value = (node) ->
   return nil unless is_node(node, "string") and #node == 3 and type(node[3]) == "string"
 
-  compile = require "moonscript.compile"
   code = compile.tree { {"return", {"string", node[2], node[3]}} }
   return nil unless code
 
@@ -279,6 +419,45 @@ is_multi = (node) ->
 is_block = (node) ->
   is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
 
+-- a block whose body does the same thing when it runs in the function around
+-- it. A return would leave that function, varargs would be the ones of that
+-- function, an export would apply to the rest of it, and a break or continue
+-- outside of a loop of the block would act on a loop around the tag
+inlinable = do
+  leaves_scope = (node, in_loop) ->
+    return false unless type(node) == "table"
+
+    switch node[1]
+      when "return", "export"
+        return true
+      when "break", "continue"
+        return true unless in_loop
+      when "for", "foreach", "while"
+        in_loop = true
+      when "fndef"
+        return false
+
+    is_string = node[1] == "string"
+
+    for k, v in pairs node
+      continue unless type(k) == "number" and k > 0
+      if type(v) == "table"
+        return true if leaves_scope v, in_loop
+      elseif v == "..." and not is_string
+        return true
+
+    false
+
+  (node) ->
+    return false unless is_block node
+    return false unless type(node[3]) == "table" and #node[3] == 0
+    return false unless type(node[5]) == "table"
+
+    for stm in *node[5]
+      return false if leaves_scope stm
+
+    true
+
 -- A builder call is converted into a list of operations:
 --
 --   {"static", string}               html written as is
@@ -287,6 +466,7 @@ is_block = (node) ->
 --   {"attr", name, node}             write an attribute with a runtime value
 --   {"escaped", nodes, guard, extra} pass nodes to write_escaped
 --   {"raw", nodes, guard, extra}     pass nodes to write
+--   {"block", statements}            run the body of a block
 --
 -- With guard the operation only runs if the first node is truthy. The builder
 -- stops writing at the first false or nil argument that follows another.
@@ -295,17 +475,31 @@ is_block = (node) ->
 -- that order, an argument is stored in a temporary when evaluating it could
 -- run other code, or when a later argument could change what it evaluates to.
 class Lowering
-  new: (@bound_names, @used_names) =>
+  new: (@bound_names, @used_names, @allow_inline=true) =>
     @temp_count = 0
     @lowered_count = 0
     @temp_budget = 0
+    @inline = false
+    @inlined_count = 0
 
   -- lower the body of a function, limiting temporaries to what fits
   function_body: (fn) =>
-    outer_budget = @temp_budget
-    @temp_budget = math.min MAX_TEMPS, MAX_FUNCTION_LOCALS - estimate_locals fn
+    outer_budget, outer_inline, outer_buffer = @temp_budget, @inline, @buffer_name
+    @buffer_name = nil
+
+    budget = MAX_FUNCTION_LOCALS - estimate_locals fn, (stm) -> @tag_name(stm) != nil
+    @inline = @allow_inline and budget >= MIN_INLINE_BUDGET and function_size(fn, true) <= MAX_FUNCTION_NODES
+
+    unless @inline
+      budget = MAX_FUNCTION_LOCALS - estimate_locals fn
+
+    @temp_budget = math.min MAX_TEMPS, budget
+
+    -- nothing is lowered without a budget
+    if function_size(fn) > MAX_FUNCTION_NODES
+      @temp_budget = 0
     fn[5] = @statements fn[5]
-    @temp_budget = outer_budget
+    @temp_budget, @inline, @buffer_name = outer_budget, outer_inline, outer_buffer
 
   temp_name: =>
     while true
@@ -416,6 +610,20 @@ class Lowering
 
     void = is_element and VOID_TAGS[name]
 
+    -- blocks are moved into the function when no content has to be
+    -- evaluated before they run
+    values = [literal_value(arg) or false for arg in *contents]
+
+    inline = @inline and is_element and not void
+    if inline
+      inline = false
+      for i, arg in ipairs contents
+        if inlinable arg
+          inline = true
+        elseif not values[i]
+          inline = false
+          break
+
     if void and #contents == 0
       table.insert writes, {"static", "/>"}
     elseif void
@@ -428,8 +636,12 @@ class Lowering
       table.insert writes, {"static", ">"}
 
     for i, arg in ipairs contents
-      if value = literal_value arg
+      if value = values[i]
         table.insert writes, {"static", name == "raw" and value or escape value}
+        continue
+
+      if inline
+        table.insert writes, {"block", arg[5]}
         continue
 
       rest = [contents[k] for k=i,#contents]
@@ -485,11 +697,18 @@ class Lowering
 
     buffer_calls = 0
     for op in *merged
-      buffer_calls += 1 unless op[1] == "eval"
+      buffer_calls += 1 unless op[1] == "eval" or op[1] == "block"
 
     self_buffer = {"self", "_buffer", [-1]: pos}
 
-    buffer = if buffer_calls > 1
+    -- a block moved into the function uses the local of the tag around it
+    outer_buffer = @buffer_name and {"ref", @buffer_name, [-1]: pos}
+
+    buffer = if ops.buffer_name
+      {"ref", ops.buffer_name, [-1]: pos}
+    elseif outer_buffer
+      outer_buffer
+    elseif buffer_calls > 1
       {"ref", @temp_name!, [-1]: pos}
     else
       self_buffer
@@ -505,8 +724,8 @@ class Lowering
 
     out = {}
 
-    unless buffer == self_buffer
-      table.insert out, {"assign", {buffer}, {self_buffer}, [-1]: pos}
+    unless buffer == self_buffer or buffer == outer_buffer
+      table.insert out, {"assign", {buffer}, {outer_buffer or self_buffer}, [-1]: pos}
 
     for op in *merged
       table.insert out, switch op[1]
@@ -518,6 +737,8 @@ class Lowering
           {"assign", {{"ref", op[2], [-1]: pos}, {"ref", op[3], [-1]: pos}}, {call "hold", {op[4]}}, [-1]: pos}
         when "attr"
           call "attr", { string_node(op[2], pos), op[3] }
+        when "block"
+          {"do", op[2], [-1]: pos}
         when "escaped", "raw"
           write = if op[4]
             call op[1] == "raw" and "write_held" or "write_escaped_held", { op[2][1], op[4] }
@@ -544,10 +765,24 @@ class Lowering
           count += 2
     count
 
-  -- lower the bodies of blocks that were passed as tag content
-  blocks: (ops) =>
+  -- lower the bodies of blocks that were passed as tag content. used is how
+  -- many temporaries are in scope around the operations, group is the list
+  -- of operations they will be emitted with
+  blocks: (ops, used=0, group=ops) =>
     for op in *ops
       switch op[1]
+        when "block"
+          -- the body runs with the temporaries before it still in scope
+          outer_budget, outer_buffer = @temp_budget, @buffer_name
+          @temp_budget -= used + @count_temps(ops) + 1
+
+          unless @buffer_name
+            group.buffer_name or= @temp_name!
+            @buffer_name = group.buffer_name
+
+          op[2] = @statements op[2]
+          @temp_budget, @buffer_name = outer_budget, outer_buffer
+          @inlined_count += 1
         when "eval"
           if is_block op[3]
             @function_body op[3]
@@ -577,10 +812,10 @@ class Lowering
         table.insert out, @statement stm
         continue
 
-      @blocks ops
-
       if pending and @count_temps(pending) + @count_temps(ops) + 1 > @temp_budget
         flush!
+
+      @blocks ops, pending and @count_temps(pending) or 0, pending or ops
 
       if pending
         for op in *ops
@@ -644,23 +879,49 @@ class Lowering
         continue unless is_node(value, "fndef") and value[4] == "fat"
         @function_body value
 
-optimize = (tree, opts) ->
+lower_tree = (tree, opts, allow_inline) ->
   bound_names = collect_bound_names tree
 
   if opts and opts.skip
     for name in *opts.skip
       bound_names[name] = true
 
-  lowering = Lowering bound_names, collect_used_names(tree)
+  lowering = Lowering bound_names, collect_used_names(tree), allow_inline
 
   for stm in *tree
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
       lowering\class_body stm[4]
 
-  tree, lowering.lowered_count
+  tree, lowering.lowered_count, lowering.inlined_count
+
+copy_tree = (node) ->
+  return node unless type(node) == "table"
+  setmetatable {k, copy_tree(v) for k, v in pairs node}, getmetatable node
+
+-- compiles the tree to check that Lua accepts the result, a function can go
+-- over one of Lua's limits when code is added to it
+loads = (tree) ->
+  ok, code = pcall compile.tree, copy_tree tree
+  return false unless ok and code
+  loadstring(code) != nil
+
+-- The locals a function will have are only estimated, so the result is
+-- checked. If it doesn't load the tree is lowered again without moving blocks
+-- into their methods, and if that doesn't load it's returned as it was
+optimize = (tree, opts) ->
+  if opts and opts.verify == false
+    return lower_tree tree, opts, true
+
+  for allow_inline in *{true, false}
+    out, lowered, inlined = lower_tree copy_tree(tree), opts, allow_inline
+    return tree, 0, 0 if lowered == 0
+    return out, lowered, inlined if loads out
+
+  tree, 0, 0
 
 -- the module is the transform. `configure` returns a transform with options:
 --   skip: names that are never lowered
+--   verify: set to false to skip checking that the result loads
 setmetatable {
   configure: (opts) ->
     (tree) -> optimize tree, opts

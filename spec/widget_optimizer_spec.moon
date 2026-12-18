@@ -6,21 +6,22 @@ compile = require "moonscript.compile"
 
 loadstring = loadstring or load
 
--- compile a widget body, returning the class and how many calls were lowered
+-- compile a widget body, returning the class, how many calls were lowered,
+-- and how many blocks were moved into their method
 load_widget = (body, optimized) ->
   code = "import Widget from require 'lapis.html'\nclass Test extends Widget\n" .. body
   tree = assert parse.string code
 
-  local count
+  local count, inlined
   if optimized
     optimize = require "lapis.moonscript.widget_optimizer"
     if type(optimized) == "table"
       optimize = optimize.configure optimized
 
-    tree, count = optimize tree
+    tree, count, inlined = optimize tree
 
   lua_code = assert compile.tree tree
-  assert(loadstring(lua_code))!, count
+  assert(loadstring(lua_code))!, count, inlined
 
 -- attributes are written in sorted order in these cases so the regular
 -- builder, running with sorted pairs, has the same output
@@ -232,6 +233,96 @@ cases = {
   }
 
   {
+    "blocks moved into the method"
+    [[
+  content: =>
+    count = 0
+    div class: "outer", ->
+      count += 1
+      inner = "one"
+      span class: "a", -> text inner
+      ul ->
+        for item in *@items
+          li class: "item", "data-n": item, ->
+            count += 1
+            b item
+            em -> text count
+    p count
+    div ->
+    div "before ", -> text "middle"
+    div (-> text "first"), " then ", -> text "last"
+    section -> "a value that is not written"
+    span class: "s", -> @helper "x"
+    div -> text "decorated" if @items
+    div -> text "hidden" unless @items
+
+  helper: (v) =>
+    i -> text v
+    v
+]]
+    props: { items: {"x", "y"} }
+    lowered: 19
+    inlined: 12
+  }
+
+  {
+    "locals in a block that is moved into the method"
+    [[
+  content: =>
+    name = "outer"
+    div ->
+      name = "changed"
+      other = "block local"
+      span other
+    span name
+    span type(other)
+
+    fns = {}
+    ul ->
+      for i=1,3
+        li ->
+          n = i * 2
+          table.insert fns, -> n
+    for fn in *fns
+      text fn!, " "
+
+    div ->
+      x = "first"
+      div ->
+        x = "second"
+        y = "inner"
+        text x, y
+      text x, type(y)
+]]
+    lowered: 7
+    inlined: 5
+  }
+
+  {
+    "blocks that are left as functions"
+    [[
+  content: =>
+    div class: "a", ->
+      return unless @show
+      text "shown"
+
+    div class: "b", ->
+      if @show
+        return text "early"
+      text "late"
+
+    div class: "d", (-> text "block"), @label
+    text -> span "in text"
+    raw -> span "in raw"
+    div class: "e", (using nil) -> text "using"
+    div class: "f", => text "fat"
+]]
+    props: { show: true, label: "L" }
+    lowered: 12
+    inlined: 0
+  }
+
+  {
     "strings that need encoding"
     [==[
   content: =>
@@ -279,14 +370,15 @@ with lines]=]
 describe "lapis.moonscript.widget_optimizer", ->
   sorted_pairs!
 
-  for {name, body, :props, :lowered} in *cases
+  for {name, body, :props, :lowered, :inlined} in *cases
     it "has the same output for #{name}", ->
       plain = load_widget body
-      optimized, count = load_widget body, true
+      optimized, count, inlined_count = load_widget body, true
 
       expected = plain(props)\render_to_string!
       assert.same expected, optimized(props)\render_to_string!
       assert.same lowered, count
+      assert.same inlined, inlined_count if inlined
 
   it "doesn't lower a title tag shadowed by a local", ->
     Test = load_widget [[
@@ -446,6 +538,115 @@ class Other extends Widget
     -- the block passed to span is its own function
     assert.same 1, count
     props = x: {y: "y", z: "z"}
+    assert.same plain(props)\render_to_string!, optimized(props)\render_to_string!
+
+  it "moves blocks into a method with many locals while they fit", ->
+    nest = (depth, locals_per_level) ->
+      lines = {"  content: =>"}
+      for d=1,depth
+        indent = string.rep "  ", d + 1
+        for i=1,locals_per_level
+          table.insert lines, "#{indent}l#{d}_#{i} = #{i}"
+        table.insert lines, "#{indent}div class: 'd#{d}', title: @x.y, ->"
+      table.insert lines, "#{string.rep "  ", depth + 2}span title: @x.y, @x.z"
+      table.concat(lines, "\n") .. "\n"
+
+    props = x: {y: "y", z: "z"}
+
+    for {depth, per_level, expect_inlined} in *{
+      {5, 5, true}
+      {30, 1, true}
+      {12, 20, false}
+      {60, 4, false}
+    }
+      body = nest depth, per_level
+      plain = load_widget body
+      optimized, count, inlined = load_widget body, true
+
+      assert.same plain(props)\render_to_string!, optimized(props)\render_to_string!
+      -- blocks that don't fit stay functions, with their own locals
+      if expect_inlined
+        assert.same depth, inlined
+      else
+        assert.truthy inlined < depth
+
+  it "counts the hidden locals of statements around lowered calls", ->
+    props = {
+      items: {"x"}, a: "a", b: "b", des: {1, {2, 3}}
+    }
+
+    for {name, line} in *{
+      {"loop over a list", "for v in *@items\n      text v"}
+      {"loop over a slice", "for v in *@items[1,]\n      text v"}
+      {"destructuring", "{p, {q, r}} = @des"}
+      {"expression statement", "@a and @b"}
+      {"comprehension", "[v for v in *@items]"}
+      {"switch", "switch @a\n      when 'a'\n        text 'a'"}
+      {"with", "with @des\n      text .n"}
+    }
+      for count in *{60, 120, 190}
+        lines = {"  content: =>"}
+        for i=1,count
+          table.insert lines, "    " .. line
+        for i=1,60
+          table.insert lines, "    div class: @a, @b"
+        for d=1,20
+          table.insert lines, "#{string.rep "  ", d + 1}div class: @a, title: @b, ->"
+        table.insert lines, "#{string.rep "  ", 22}text 'x'"
+        body = table.concat(lines, "\n") .. "\n"
+
+        ok, plain = pcall load_widget, body
+        -- the method itself has too many locals
+        continue unless ok
+
+        -- without the check that the result loads, so the estimate is tested
+        loaded, optimized = pcall load_widget, body, verify: false
+        assert loaded, "#{name} x#{count}: #{optimized}"
+        assert.same plain(props)\render_to_string!, optimized(props)\render_to_string!
+
+  it "leaves a block with a break or continue for a loop around the tag", ->
+    optimize = require("lapis.moonscript.widget_optimizer").configure verify: false
+
+    count_inlined = (body) ->
+      select 3, optimize assert parse.string "class Test extends Widget\n  content: =>\n" .. body
+
+    assert.same 0, count_inlined "    for i=1,2\n      div -> continue\n"
+    assert.same 0, count_inlined "    for i=1,2\n      div -> break\n"
+    assert.same 1, count_inlined "    div ->\n      for i=1,2\n        continue if i == 1\n        text i\n"
+
+  it "returns code that loads when the result goes over a limit of Lua", ->
+    -- nesting this deep loads, but not with the blocks that lowering adds
+    lines = {"  content: =>"}
+    indent = 2
+    for d=1,60
+      table.insert lines, "#{string.rep "  ", indent}div class: 'd', ->"
+      table.insert lines, "#{string.rep "  ", indent + 1}for i=1,1"
+      indent += 2
+    table.insert lines, "#{string.rep "  ", indent}text 'x'"
+    body = table.concat(lines, "\n") .. "\n"
+
+    plain = load_widget body
+    assert.has_error -> load_widget body, verify: false
+
+    optimized, count = load_widget body, true
+    assert.same 0, count
+    assert.same plain!\render_to_string!, optimized!\render_to_string!
+
+  it "leaves very large functions alone", ->
+    -- LuaJIT can't load a loop with too much code in it
+    lines = {"  content: =>", "    for item in *@items", "      div ->"}
+    for i=1,1500
+      table.insert lines, "        div class: item.c, -> text item.name"
+    body = table.concat(lines, "\n") .. "\n"
+
+    plain = load_widget body
+    optimized, count, inlined = load_widget body, verify: false
+
+    -- the outer div and the calls in the small blocks are lowered
+    assert.same 1501, count
+    assert.same 0, inlined
+
+    props = items: {{c: "c", name: "n"}}
     assert.same plain(props)\render_to_string!, optimized(props)\render_to_string!
 
   it "ignores classes without a parent", ->
