@@ -32,7 +32,10 @@ for key,value in pairs html_escape_entities
 html_escape_pattern = "[" .. concat([escape_patt char for char in pairs html_escape_entities]) .. "]"
 
 escape = (text) ->
-  (text\gsub html_escape_pattern, html_escape_entities)
+  if text\find("&", 1, true) or text\find("<", 1, true) or text\find(">", 1, true) or text\find('"', 1, true) or text\find("'", 1, true)
+    (text\gsub html_escape_pattern, html_escape_entities)
+  else
+    text
 
 unescape = (text) ->
   (text\gsub "(&[^&]-;)", (enc) ->

@@ -11,6 +11,18 @@ render_widget = (w) ->
 describe "lapis.html", ->
   sorted_pairs!
 
+  it "should escape html", ->
+    import escape from require "lapis.html"
+
+    assert.same "", escape ""
+    assert.same "hello world", escape "hello world"
+    assert.same "&amp;", escape "&"
+    assert.same "&lt;div class=&quot;a&quot;&gt;", escape '<div class="a">'
+    assert.same "Tom&#039;s &amp; Jerry&#039;s", escape "Tom's & Jerry's"
+    assert.same "a &gt; b", escape "a > b"
+    assert.same "5 &lt; 6", escape "5 < 6"
+    assert.same "say &quot;hi&quot;", escape 'say "hi"'
+
   it "should render html", ->
     output = render_html ->
       b "what is going on?"

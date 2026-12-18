@@ -51,7 +51,11 @@ local html_escape_pattern = "[" .. concat((function()
 end)()) .. "]"
 local escape
 escape = function(text)
-  return (text:gsub(html_escape_pattern, html_escape_entities))
+  if text:find("&", 1, true) or text:find("<", 1, true) or text:find(">", 1, true) or text:find('"', 1, true) or text:find("'", 1, true) then
+    return (text:gsub(html_escape_pattern, html_escape_entities))
+  else
+    return text
+  end
 end
 local unescape
 unescape = function(text)
