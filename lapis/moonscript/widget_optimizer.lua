@@ -760,8 +760,24 @@ do
       if self.bound_names[name] then
         return nil
       end
+      if name == "element" then
+        local args = call[2]
+        local tag = type(args) == "table" and string_literal_value(args[1])
+        if not (tag and tag:match("^%a[%w:_-]*$") and tag ~= "text" and tag ~= "raw") then
+          return nil
+        end
+        return tag, (function()
+          local _accum_0 = { }
+          local _len_0 = 1
+          for i = 2, #args do
+            _accum_0[_len_0] = args[i]
+            _len_0 = _len_0 + 1
+          end
+          return _accum_0
+        end)(), true
+      end
       if name == "text" or name == "raw" or ELEMENT_TAGS[name] then
-        return name
+        return name, call[2]
       end
     end,
     hoist = function(self, ops, slots, pos)
@@ -866,12 +882,11 @@ do
       return out
     end,
     lower_call = function(self, node)
-      local name = self:tag_name(node)
+      local name, args, by_name = self:tag_name(node)
       if not (name) then
         return nil
       end
       local pos = node[-1]
-      local args = node[3][2]
       local is_element = name ~= "text" and name ~= "raw"
       local ops = { }
       local writes = { }
@@ -1093,7 +1108,8 @@ do
           name,
           content[2],
           target,
-          content[4]
+          content[4],
+          by_name
         })
         self.uses_type = true
       end
@@ -1102,6 +1118,7 @@ do
     end,
     emit = function(self, ops, pos)
       local buffer_calls = 0
+      local has_block = false
       local merge
       merge = function(ops)
         local merged = { }
@@ -1117,7 +1134,8 @@ do
               op[2],
               op[3],
               merge(op[4]),
-              op[5]
+              op[5],
+              op[6]
             })
           else
             table.insert(merged, {
@@ -1129,6 +1147,9 @@ do
           local op = merged[_index_0]
           if not (op[1] == "eval" or op[1] == "block" or op[1] == "guard") then
             buffer_calls = buffer_calls + 1
+          end
+          if op[1] == "block" then
+            has_block = true
           end
         end
         return merged
@@ -1145,7 +1166,7 @@ do
         [-1] = pos
       }
       local buffer
-      if ops.buffer_name then
+      if ops.buffer_name and (has_block or buffer_calls > 1) then
         buffer = {
           "ref",
           ops.buffer_name,
@@ -1198,8 +1219,8 @@ do
           table.insert(out, (function()
             local _exp_0 = op[1]
             if "guard" == _exp_0 then
-              local _, name, nodes, inner, extra
-              _, name, nodes, inner, extra = op[1], op[2], op[3], op[4], op[5]
+              local _, name, nodes, inner, extra, by_name
+              _, name, nodes, inner, extra, by_name = op[1], op[2], op[3], op[4], op[5], op[6]
               local builder
               if extra then
                 builder = call("element_held", {
@@ -1208,25 +1229,30 @@ do
                   copy_tree(extra)
                 })
               else
+                local args
+                do
+                  local _accum_0 = { }
+                  local _len_0 = 1
+                  for _index_1 = 1, #nodes do
+                    local node = nodes[_index_1]
+                    _accum_0[_len_0] = copy_tree(node)
+                    _len_0 = _len_0 + 1
+                  end
+                  args = _accum_0
+                end
+                if by_name then
+                  table.insert(args, 1, string_node(name, pos))
+                end
                 builder = {
                   "chain",
                   {
                     "ref",
-                    name,
+                    by_name and "element" or name,
                     [-1] = pos
                   },
                   {
                     "call",
-                    (function()
-                      local _accum_0 = { }
-                      local _len_0 = 1
-                      for _index_1 = 1, #nodes do
-                        local node = nodes[_index_1]
-                        _accum_0[_len_0] = copy_tree(node)
-                        _len_0 = _len_0 + 1
-                      end
-                      return _accum_0
-                    end)()
+                    args
                   },
                   [-1] = pos
                 }
@@ -1374,44 +1400,131 @@ do
       if group == nil then
         group = ops
       end
+      local temps = self:count_temps(ops)
+      local out = { }
       for _index_0 = 1, #ops do
-        local op = ops[_index_0]
-        local _exp_0 = op[1]
-        if "block" == _exp_0 then
-          local outer_budget, outer_buffer = self.temp_budget, self.buffer_name
-          self.temp_budget = self.temp_budget - (used + self:count_temps(ops) + 1)
-          if not (self.buffer_name) then
-            group.buffer_name = group.buffer_name or self:temp_name()
-            self.buffer_name = group.buffer_name
-          end
-          op[2] = self:statements(op[2])
-          self.temp_budget, self.buffer_name = outer_budget, outer_buffer
-          self.inlined_count = self.inlined_count + 1
-        elseif "eval" == _exp_0 then
-          if is_block(op[3]) then
-            self:function_body(op[3])
-          end
-        elseif "escaped" == _exp_0 or "raw" == _exp_0 then
-          local _list_0 = op[2]
-          for _index_1 = 1, #_list_0 do
-            local node = _list_0[_index_1]
-            if is_block(node) then
-              self:function_body(node)
+        local _continue_0 = false
+        repeat
+          local op = ops[_index_0]
+          local _exp_0 = op[1]
+          if "block" == _exp_0 then
+            local outer_budget, outer_buffer = self.temp_budget, self.buffer_name
+            self.temp_budget = self.temp_budget - (used + temps + 1)
+            if not (self.buffer_name) then
+              group.buffer_name = group.buffer_name or self:temp_name()
+              self.buffer_name = group.buffer_name
+            end
+            local body, before, after = self:statements(op[2], true)
+            self.temp_budget, self.buffer_name = outer_budget, outer_buffer
+            self.inlined_count = self.inlined_count + 1
+            if before then
+              table.insert(out, {
+                "static",
+                before
+              })
+            end
+            if next(body) then
+              op[2] = body
+              table.insert(out, op)
+            end
+            if after then
+              table.insert(out, {
+                "static",
+                after
+              })
+            end
+            _continue_0 = true
+            break
+          elseif "eval" == _exp_0 then
+            if is_block(op[3]) then
+              self:function_body(op[3])
+            end
+          elseif "escaped" == _exp_0 or "raw" == _exp_0 then
+            local _list_0 = op[2]
+            for _index_1 = 1, #_list_0 do
+              local node = _list_0[_index_1]
+              if is_block(node) then
+                self:function_body(node)
+              end
             end
           end
+          table.insert(out, op)
+          _continue_0 = true
+        until true
+        if not _continue_0 then
+          break
         end
       end
+      for i = #ops, 1, -1 do
+        ops[i] = nil
+      end
+      for i, op in ipairs(out) do
+        ops[i] = op
+      end
     end,
-    statements = function(self, stms)
+    statements = function(self, stms, edges)
       if not (type(stms) == "table") then
         return stms
       end
       local out = { }
-      local pending, pending_pos
+      local pending, pending_pos, before, after, at_start
+      local static_edge
+      static_edge = function(from_end)
+        local first, last = 1, #pending
+        if from_end then
+          first = last + 1
+          while first > 1 and pending[first - 1][1] == "static" do
+            first = first - 1
+          end
+        else
+          last = 0
+          while pending[last + 1] and pending[last + 1][1] == "static" do
+            last = last + 1
+          end
+        end
+        if first > last then
+          return nil
+        end
+        local edge = table.concat((function()
+          local _accum_0 = { }
+          local _len_0 = 1
+          for i = first, last do
+            _accum_0[_len_0] = pending[i][2]
+            _len_0 = _len_0 + 1
+          end
+          return _accum_0
+        end)())
+        local rest
+        do
+          local _accum_0 = { }
+          local _len_0 = 1
+          for i, op in ipairs(pending) do
+            if i < first or i > last then
+              _accum_0[_len_0] = op
+              _len_0 = _len_0 + 1
+            end
+          end
+          rest = _accum_0
+        end
+        rest.buffer_name = pending.buffer_name
+        pending = rest
+        return edge
+      end
       local flush
-      flush = function()
+      flush = function(last)
         if pending then
-          table.insert(out, self:emit(pending, pending_pos))
+          if edges then
+            if not (at_start == false or next(out)) then
+              before = static_edge()
+            end
+            if last then
+              after = static_edge(true)
+            end
+          end
+          at_start = false
+          if next(pending) then
+            table.insert(out, self:emit(pending, pending_pos))
+          end
           pending = nil
         end
       end
@@ -1445,8 +1558,8 @@ do
           break
         end
       end
-      flush()
-      return out
+      flush(true)
+      return out, before, after
     end,
     statement = function(self, stm)
       if not (type(stm) == "table") then

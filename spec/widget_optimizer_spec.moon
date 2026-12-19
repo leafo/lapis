@@ -42,6 +42,29 @@ cases = {
   }
 
   {
+    "element calls with a literal name"
+    [[
+  content: =>
+    element "table", class: "a", ->
+      element "tr", ->
+        td @v
+    element "select", name: "x", ->
+      option value: "1", "One"
+    element "img", src: "a.png"
+    element "br"
+    element "feFuncR", type: "discrete"
+    element "td", @v
+    element "td", @attrs
+    element "span", @attrs, "x"
+    element @name, "dynamic name"
+    element "text", "not the text function"
+]]
+    props: { v: "<v>", attrs: { class: "k" }, name: "em" }
+    lowered: 11
+    inlined: 3
+  }
+
+  {
     "dynamic attributes"
     [[
   content: =>
@@ -375,7 +398,7 @@ with lines]=]
     div {"array", "content"}
     div class: "x", {"array", "content"}
     img @maybe
-    element "custom", "thing"
+    element "raw", "thing"
     capture -> div "captured"
     @helper -> span "block passed to method"
     fn = -> span "assigned block"
@@ -717,6 +740,29 @@ class Other extends Widget
     tree, count = optimize assert parse.string code
     assert.same load_upvalues(61) and 3 or 2, count
     assert loadstring (compile.tree tree)
+
+  it "writes static html at the edges of a block with the tag around it", ->
+    writes = (body) ->
+      code = "import Widget from require 'lapis.html'\nclass Test extends Widget\n" .. body
+      optimize = require "lapis.moonscript.widget_optimizer"
+      lua_code = assert compile.tree (optimize assert parse.string code)
+      select 2, lua_code\gsub ":write%(", ""
+
+    assert.same 1, writes [=[
+  content: =>
+    div class: "a", ->
+      span "b"
+      element "table", -> tr -> td "c"
+    p "d"
+]=]
+
+    assert.same 2, writes [=[
+  content: =>
+    div ->
+      span "a"
+      @helper!
+      span "b"
+]=]
 
   it "leaves very large functions alone", ->
     -- LuaJIT can't load a loop with too much code in it

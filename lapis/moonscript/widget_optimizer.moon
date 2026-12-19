@@ -6,6 +6,9 @@
 -- string `<a class="title"`, a runtime attribute write for href, and an
 -- escaped write of name.
 --
+-- `element "table", ...` with a literal name is lowered like a tag with that
+-- name.
+--
 -- When the first argument isn't a literal it could be a table of attributes,
 -- so `td value` tests the type of value when it runs. A table goes to the
 -- regular builder, anything else is written as content.
@@ -538,8 +541,15 @@ class Lowering
     name = ref[2]
     return nil if @bound_names[name]
 
+    if name == "element"
+      -- `element "table", ...` is the same call as a tag with that name
+      args = call[2]
+      tag = type(args) == "table" and string_literal_value args[1]
+      return nil unless tag and tag\match("^%a[%w:_-]*$") and tag != "text" and tag != "raw"
+      return tag, [args[i] for i=2,#args], true
+
     if name == "text" or name == "raw" or ELEMENT_TAGS[name]
-      name
+      name, call[2]
 
   -- slots are {container, key, force} for each runtime argument in the order
   -- the builder evaluates them
@@ -600,11 +610,10 @@ class Lowering
     out
 
   lower_call: (node) =>
-    name = @tag_name node
+    name, args, by_name = @tag_name node
     return nil unless name
 
     pos = node[-1]
-    args = node[3][2]
     is_element = name != "text" and name != "raw"
 
     ops = {}
@@ -726,7 +735,7 @@ class Lowering
       table.insert target, op
 
     if dynamic_first
-      table.insert ops, {"guard", name, content[2], target, content[4]}
+      table.insert ops, {"guard", name, content[2], target, content[4], by_name}
       @uses_type = true
 
     @lowered_count += 1
@@ -734,6 +743,7 @@ class Lowering
 
   emit: (ops, pos) =>
     buffer_calls = 0
+    has_block = false
 
     merge = (ops) ->
       merged = {}
@@ -742,12 +752,13 @@ class Lowering
         if op[1] == "static" and last and last[1] == "static"
           last[2] ..= op[2]
         elseif op[1] == "guard"
-          table.insert merged, {"guard", op[2], op[3], merge(op[4]), op[5]}
+          table.insert merged, {"guard", op[2], op[3], merge(op[4]), op[5], op[6]}
         else
           table.insert merged, {unpack op}
 
       for op in *merged
         buffer_calls += 1 unless op[1] == "eval" or op[1] == "block" or op[1] == "guard"
+        has_block = true if op[1] == "block"
 
       merged
 
@@ -758,7 +769,7 @@ class Lowering
     -- a block moved into the function uses the local of the tag around it
     outer_buffer = @buffer_name and {"ref", @buffer_name, [-1]: pos}
 
-    buffer = if ops.buffer_name
+    buffer = if ops.buffer_name and (has_block or buffer_calls > 1)
       {"ref", ops.buffer_name, [-1]: pos}
     elseif outer_buffer
       outer_buffer
@@ -786,16 +797,18 @@ class Lowering
       for op in *merged
         table.insert out, switch op[1]
           when "guard"
-            {_, name, nodes, inner, extra} = op
+            {_, name, nodes, inner, extra, by_name} = op
 
             -- a table is a set of attributes, which the regular builder handles
             builder = if extra
               call "element_held", { string_node(name, pos), copy_tree(nodes[1]), copy_tree(extra) }
             else
+              args = [copy_tree(node) for node in *nodes]
+              table.insert args, 1, string_node(name, pos) if by_name
               {
                 "chain"
-                {"ref", name, [-1]: pos}
-                {"call", [copy_tree(node) for node in *nodes]}
+                {"ref", by_name and "element" or name, [-1]: pos}
+                {"call", args}
                 [-1]: pos
               }
 
@@ -852,20 +865,32 @@ class Lowering
   -- many temporaries are in scope around the operations, group is the list
   -- of operations they will be emitted with
   blocks: (ops, used=0, group=ops) =>
+    temps = @count_temps ops
+    out = {}
+
     for op in *ops
       switch op[1]
         when "block"
           -- the body runs with the temporaries before it still in scope
           outer_budget, outer_buffer = @temp_budget, @buffer_name
-          @temp_budget -= used + @count_temps(ops) + 1
+          @temp_budget -= used + temps + 1
 
           unless @buffer_name
             group.buffer_name or= @temp_name!
             @buffer_name = group.buffer_name
 
-          op[2] = @statements op[2]
+          body, before, after = @statements op[2], true
           @temp_budget, @buffer_name = outer_budget, outer_buffer
           @inlined_count += 1
+
+          -- static html at the edges of the body is written with the tags
+          -- around it
+          table.insert out, {"static", before} if before
+          if next body
+            op[2] = body
+            table.insert out, op
+          table.insert out, {"static", after} if after
+          continue
         when "eval"
           if is_block op[3]
             @function_body op[3]
@@ -874,17 +899,54 @@ class Lowering
             if is_block node
               @function_body node
 
+      table.insert out, op
+
+    for i=#ops,1,-1
+      ops[i] = nil
+
+    for i, op in ipairs out
+      ops[i] = op
+
   -- neighbouring builder calls are joined so their static html is written
   -- together
-  statements: (stms) =>
+  -- with edges, static html written at the start and at the end of the
+  -- statements is returned as strings instead
+  statements: (stms, edges) =>
     return stms unless type(stms) == "table"
 
     out = {}
-    local pending, pending_pos
+    local pending, pending_pos, before, after, at_start
 
-    flush = ->
+    static_edge = (from_end) ->
+      first, last = 1, #pending
+      if from_end
+        first = last + 1
+        while first > 1 and pending[first - 1][1] == "static"
+          first -= 1
+      else
+        last = 0
+        while pending[last + 1] and pending[last + 1][1] == "static"
+          last += 1
+
+      return nil if first > last
+
+      edge = table.concat [pending[i][2] for i=first,last]
+      rest = [op for i, op in ipairs pending when i < first or i > last]
+      rest.buffer_name = pending.buffer_name
+      pending = rest
+      edge
+
+    flush = (last) ->
       if pending
-        table.insert out, @emit pending, pending_pos
+        if edges
+          unless at_start == false or next out
+            before = static_edge!
+          after = static_edge true if last
+
+        at_start = false
+
+        if next pending
+          table.insert out, @emit pending, pending_pos
         pending = nil
 
     for stm in *stms
@@ -907,8 +969,8 @@ class Lowering
         pending = ops
         pending_pos = stm[-1]
 
-    flush!
-    out
+    flush true
+    out, before, after
 
   -- a statement that wasn't lowered may contain statement lists that can be
   statement: (stm) =>
