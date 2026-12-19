@@ -84,7 +84,7 @@ cases = {
   with_default: (label=capture(-> span "default")) => raw label
 ]]
     props: { attrs: { class: "k" }, tag: "em" }
-    lowered: 3
+    lowered: 4
   }
 
   {
@@ -557,25 +557,31 @@ describe "lapis.moonscript.widget_optimizer", ->
     assert.same 0, count
     assert.same "<div>x</div>", exported!\render_to_string!
 
-  it "doesn't lower names passed to skip", ->
+  it "doesn't lower names passed to skip or globals", ->
     body = [[
   content: =>
     time "x"
+    app_fn "z"
+    loadstring "return 1"
     div "y"
 ]]
     _G.time = (v) -> "not an element"
-    finally -> _G.time = nil
+    _G.app_fn = _G.time
+    finally ->
+      _G.time = nil
+      _G.app_fn = nil
 
     plain = load_widget body
-    optimized, count = load_widget body, skip: {"time"}
+    optimized, count = load_widget body, skip: {"time"}, globals: {"app_fn"}
 
     assert.same 1, count
     assert.same "<div>y</div>", plain!\render_to_string!
     assert.same "<div>y</div>", optimized!\render_to_string!
 
-    -- without the option the global is not known about
-    unskipped = load_widget body, true
-    assert.same "<time>x</time><div>y</div>", unskipped!\render_to_string!
+    -- without the options the globals are not known about, a global that
+    -- Lua provides is
+    unlisted = load_widget body, true
+    assert.same "<time>x</time><app_fn>z</app_fn><div>y</div>", unlisted!\render_to_string!
 
   it "runs methods of other classes called with the rendering widget", ->
     code = [[
@@ -837,8 +843,9 @@ class Test extends Widget
     render "some.module"
     div @attrs, -> text @a, @b
     @each (item) -> a href: item.url, capture -> raw item.html
-    nobr "unknown name"
-    callback text
+    nobr "any name"
+    html_5!
+    @callback text
     @later = => div "another self"
     td @value
 ]=]
@@ -854,9 +861,12 @@ class Test extends Widget
     assert lua_code\find(':element("td", _wo_', 1, true), "missing element call for td in:\n#{lua_code}"
     assert.falsy lua_code\find "td%("
 
-    -- not a name the scope is known to provide, not a call, and a function
-    -- with a self of its own
-    for call in *{'nobr("unknown name")', "callback(text)", 'div("another self")'}
+    -- any global that Lua doesn't provide is the name of a tag
+    assert lua_code\find("<nobr>any name</nobr>", 1, true), "missing nobr in:\n#{lua_code}"
+
+    -- a builder function of the buffer, not a call, and a function with a
+    -- self of its own
+    for call in *{"html_5()", "self:callback(text)", 'div("another self")'}
       assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
 
   it "captures a function passed to content_for", ->
@@ -1018,7 +1028,8 @@ class Test extends Widget
     li v, tostring 5
     @inner!
   untagged: =>
-    nobr "n"
+    tag = nobr
+    tag "n"
     @inner!
   inner: => span "i"
   configured: => text app_name
@@ -1085,7 +1096,8 @@ class Test extends Widget
       div later
       if @depth
         widget @@ id: "#{@id}.child"
-      unknown_tag "tail #{@id}"
+      tag = nobr
+      tag "tail #{@id}"
 
   section: (title, fn) =>
     section ->
@@ -1104,7 +1116,8 @@ class Test extends Widget
     span i
 
   later: =>
-    -> unknown_tag tostring @id
+    tag = nobr
+    -> tag tostring @id
 ]]
 
     alone = (cls, id) ->

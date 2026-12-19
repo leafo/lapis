@@ -33,122 +33,28 @@ do
   end
   VOID_TAGS = _tbl_0
 end
-local ELEMENT_TAGS
+local OTHER_GLOBALS
 do
   local _tbl_0 = { }
   local _list_0 = {
-    "a",
-    "abbr",
-    "address",
-    "area",
-    "article",
-    "aside",
-    "audio",
-    "b",
-    "base",
-    "blockquote",
-    "body",
-    "br",
-    "button",
-    "canvas",
-    "caption",
-    "cite",
-    "code",
-    "col",
-    "colgroup",
-    "datalist",
-    "dd",
-    "del",
-    "details",
-    "dfn",
-    "dialog",
-    "div",
-    "dl",
-    "dt",
-    "em",
-    "embed",
-    "fieldset",
-    "figcaption",
-    "figure",
-    "footer",
-    "form",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "head",
-    "header",
-    "hr",
-    "html",
-    "i",
-    "iframe",
-    "img",
-    "input",
-    "ins",
-    "kbd",
-    "label",
-    "legend",
-    "li",
-    "link",
-    "main",
-    "map",
-    "mark",
-    "meta",
-    "meter",
-    "nav",
-    "noscript",
-    "object",
-    "ol",
-    "optgroup",
-    "option",
-    "p",
-    "param",
-    "picture",
-    "pre",
-    "progress",
-    "q",
-    "s",
-    "samp",
-    "script",
-    "section",
-    "small",
-    "source",
-    "span",
-    "strong",
-    "style",
-    "sub",
-    "summary",
-    "sup",
-    "tbody",
-    "td",
-    "textarea",
-    "tfoot",
-    "th",
-    "thead",
-    "time",
-    "title",
-    "tr",
-    "u",
-    "ul",
-    "var",
-    "video",
-    "wbr",
-    "svg",
-    "path",
-    "circle",
-    "g",
-    "rect",
-    "line",
-    "polygon",
-    "polyline"
+    "getfenv",
+    "setfenv",
+    "load",
+    "loadstring",
+    "loadfile",
+    "dofile",
+    "module",
+    "newproxy",
+    "gcinfo",
+    "rawlen",
+    "html_5",
+    "super"
   }
   for _index_0 = 1, #_list_0 do
     local name = _list_0[_index_0]
     _tbl_0[name] = true
   end
-  ELEMENT_TAGS = _tbl_0
+  OTHER_GLOBALS = _tbl_0
 end
 local INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
 local MAX_TEMPS = 100
@@ -864,6 +770,9 @@ do
     global_name = function(self, ref)
       return self.names[ref] == "global" and not self.skip[ref[2]]
     end,
+    element_name = function(self, name)
+      return not BUFFER_METHODS[name] and name:match("^%a[%w_]*$") ~= nil
+    end,
     tag_name = function(self, node)
       if not (is_node(node, "chain") and #node == 3) then
         return nil
@@ -892,7 +801,7 @@ do
           return _accum_0
         end)(), true
       end
-      if name == "text" or name == "raw" or ELEMENT_TAGS[name] then
+      if name == "text" or name == "raw" or self:element_name(name) then
         return name, call[2]
       end
     end,
@@ -1774,7 +1683,7 @@ do
         end
         local method = BUFFER_METHODS[name]
         if not (method) then
-          if not (ELEMENT_TAGS[name]) then
+          if not (self:element_name(name)) then
             return 
           end
           method = "element"
@@ -2040,12 +1949,28 @@ direct_methods = function(tree, used_names, opts)
 end
 local lower_tree
 lower_tree = function(tree, names, opts, allow_inline, allow_guards)
-  local skip = { }
-  if opts and opts.skip then
-    local _list_0 = opts.skip
+  local skip
+  do
+    local _tbl_0 = { }
+    for name in pairs(OTHER_GLOBALS) do
+      _tbl_0[name] = true
+    end
+    skip = _tbl_0
+  end
+  for name in pairs(KNOWN_GLOBALS) do
+    skip[name] = true
+  end
+  if opts then
+    local _list_0 = {
+      opts.skip or { },
+      opts.globals or { }
+    }
     for _index_0 = 1, #_list_0 do
-      local name = _list_0[_index_0]
-      skip[name] = true
+      local option = _list_0[_index_0]
+      for _index_1 = 1, #option do
+        local name = option[_index_1]
+        skip[name] = true
+      end
     end
   end
   local used_names = collect_used_names(tree)

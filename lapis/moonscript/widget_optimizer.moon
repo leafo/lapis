@@ -29,7 +29,11 @@
 -- * marked methods and the functions created inside of them all share the global sentinel function environment, not a unique per-render object, so it should not be edited
 --
 -- configuration:
---     require("lapis.moonscript.widget_optimizer").configure skip: {"time"}
+-- * any global function call is optimized into a tag, unless the name is a Lua global, `ngx`, `jit`, `bit`, or `html_5`. This is the same rule the buffer's scope uses at runtime, but the transformer can't see what globals exist when the widget renders, so other names have to be listed
+-- * globals: names of your own global functions. They are called as they are, and a method that uses them can still be marked
+-- * skip: names that are added to the buffer's scope at runtime. They are called as they are, and a method that uses them is not marked
+--
+--     require("lapis.moonscript.widget_optimizer").configure globals: {"format_date"}, skip: {"js_if"}
 
 import escape, RESERVED_NAMES from require "lapis.html"
 
@@ -44,23 +48,15 @@ VOID_TAGS = {name, true for name in *{
   "keygen", "link", "meta", "param", "source", "track", "wbr"
 }}
 
--- `table` and `select` are left out, the builder resolves those names to the
--- Lua globals
-ELEMENT_TAGS = {name, true for name in *{
-  "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base",
-  "blockquote", "body", "br", "button", "canvas", "caption", "cite", "code",
-  "col", "colgroup", "datalist", "dd", "del", "details", "dfn", "dialog",
-  "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure",
-  "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
-  "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label",
-  "legend", "li", "link", "main", "map", "mark", "meta", "meter", "nav",
-  "noscript", "object", "ol", "optgroup", "option", "p", "param", "picture",
-  "pre", "progress", "q", "s", "samp", "script", "section", "small",
-  "source", "span", "strong", "style", "sub", "summary", "sup", "tbody",
-  "td", "textarea", "tfoot", "th", "thead", "time", "title", "tr", "u", "ul",
-  "var", "video", "wbr"
+-- globals that aren't the name of a tag, and that a method can't read and
+-- still be called without the scope of the buffer: the ones Lua has for
+-- environments and loading code, the builder functions of a buffer, and the
+-- name of the parent method
+OTHER_GLOBALS = {name, true for name in *{
+  "getfenv", "setfenv", "load", "loadstring", "loadfile", "dofile", "module"
+  "newproxy", "gcinfo", "rawlen"
 
-  "svg", "path", "circle", "g", "rect", "line", "polygon", "polyline"
+  "html_5", "super"
 }}
 
 INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
@@ -619,6 +615,11 @@ class Lowering
   global_name: (ref) =>
     @names[ref] == "global" and not @skip[ref[2]]
 
+  -- the scope of a buffer makes an element for any global that isn't one
+  -- of its own functions
+  element_name: (name) =>
+    not BUFFER_METHODS[name] and name\match("^%a[%w_]*$") != nil
+
   tag_name: (node) =>
     return nil unless is_node(node, "chain") and #node == 3
     ref, call = node[2], node[3]
@@ -633,7 +634,7 @@ class Lowering
       return nil unless tag and tag\match("^%a[%w:_-]*$") and tag != "text" and tag != "raw"
       return tag, [args[i] for i=2,#args], true
 
-    if name == "text" or name == "raw" or ELEMENT_TAGS[name]
+    if name == "text" or name == "raw" or @element_name name
       name, call[2]
 
   -- slots are {container, key, force} for each runtime argument in the order
@@ -1129,7 +1130,7 @@ class Lowering
 
       method = BUFFER_METHODS[name]
       unless method
-        return unless ELEMENT_TAGS[name]
+        return unless @element_name name
         method = "element"
         table.insert call[2], 1, string_node(name, node[-1])
 
@@ -1211,10 +1212,14 @@ direct_methods = (tree, used_names, opts) ->
   count
 
 lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
-  skip = {}
-  if opts and opts.skip
-    for name in *opts.skip
-      skip[name] = true
+  skip = {name, true for name in pairs OTHER_GLOBALS}
+  for name in pairs KNOWN_GLOBALS
+    skip[name] = true
+
+  if opts
+    for option in *{opts.skip or {}, opts.globals or {}}
+      for name in *option
+        skip[name] = true
 
   used_names = collect_used_names tree
   lowering = Lowering names, skip, used_names, allow_inline, allow_guards
@@ -1258,9 +1263,10 @@ optimize = (tree, opts) ->
   tree, 0, 0, 0, 0
 
 -- the module is the transform. `configure` returns a transform with options:
---   skip: names that are never lowered
---   globals: names of globals that a method can read and still be called
---     without the scope of the buffer
+--   skip: names that aren't tags, and that the scope of the buffer provides
+--     when the widget renders
+--   globals: names of globals that aren't tags. A method can read them and
+--     still be called without the scope of the buffer
 --   verify: set to false to skip checking that the result loads
 setmetatable {
   configure: (opts) ->
