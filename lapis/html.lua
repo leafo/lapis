@@ -481,6 +481,13 @@ do
         return self:write_escaped(first)
       end
     end,
+    element_held = function(self, name, first, extra)
+      if extra then
+        return element(self, name, first, unpack(extra, 1, extra.n))
+      else
+        return element(self, name, first)
+      end
+    end,
     write_escaped = function(self, thing, next_thing, ...)
       local _exp_0 = type(thing)
       if "string" == _exp_0 then

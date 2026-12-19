@@ -76,7 +76,7 @@ cases = {
     raw "<b>", @missing, "</b>"
 ]]
     props: { str: "a < b", num: 12, list: {"x<", "y>"}, no: false, html: "<i>raw</i>" }
-    lowered: 14
+    lowered: 15
   }
 
   {
@@ -112,7 +112,7 @@ cases = {
       items: { {url: "/1", name: "One", count: 3}, {url: "/2", name: "Two <2>"} }
     }
     -- `strong .name` and `u n` have a first argument of unknown type
-    lowered: 11
+    lowered: 13
   }
 
   {
@@ -261,7 +261,7 @@ cases = {
     v
 ]]
     props: { items: {"x", "y"} }
-    lowered: 19
+    lowered: 21
     inlined: 12
   }
 
@@ -294,7 +294,7 @@ cases = {
         text x, y
       text x, type(y)
 ]]
-    lowered: 7
+    lowered: 10
     inlined: 5
   }
 
@@ -335,11 +335,43 @@ with lines]=]
   }
 
   {
+    "a first argument with a type that isn't known"
+    [[
+  content: =>
+    type = -> "shadowed"
+    opts = { class: "dynamic", "from table" }
+    div opts
+    div opts, "table from variable"
+    span @str
+    span @num
+    span @missing
+    span @fn
+    td @str, " and ", @num
+    td @missing, "after nil"
+    td @one!
+    td @many!
+    td @attrs_and_content!
+    for value in *@list
+      li value
+
+  one: => "<one>"
+  many: => "a", "<b>", "c"
+  attrs_and_content: => { id: "x" }, "y", "<z>"
+]]
+
+    props: {
+      str: "a <string>"
+      num: 12
+      fn: -> raw "<hr>"
+      list: { "x", 5, { class: "c", "y" }, "<z>" }
+    }
+    lowered: 12
+  }
+
+  {
     "calls that are left for the builder"
     [[
   content: =>
-    opts = { class: "dynamic" }
-    div opts, "table from variable"
     div {"array", "content"}
     div class: "x", {"array", "content"}
     img @maybe
@@ -631,6 +663,53 @@ class Other extends Widget
     optimized, count = load_widget body, true
     assert.same 0, count
     assert.same plain!\render_to_string!, optimized!\render_to_string!
+
+  it "reads a global once, before anything is written for the tag", ->
+    body = [=[
+  content: =>
+    td counted_value
+    div class: "x", counted_value
+    td "length: ", buffer_length
+    @local_value = "y"
+    span class: "z", @local_value, buffer_length
+]=]
+
+    render = (optimized) ->
+      reads = 0
+      old = getmetatable _G
+      setmetatable _G, __index: (name) =>
+        switch name
+          when "counted_value"
+            reads += 1
+            reads
+          when "buffer_length"
+            #table.concat current_buffer
+
+      ok, out = pcall ->
+        buffer = {}
+        rawset _G, "current_buffer", buffer
+        load_widget(body, optimized)!\render buffer
+        table.concat buffer
+
+      rawset _G, "current_buffer", nil
+      setmetatable _G, old
+      assert ok, out
+      out, reads
+
+    out, reads = render true
+    assert.same {render!}, {out, reads}
+    assert.same 2, reads
+
+  it "lowers without type tests when a method has no upvalue to spare", ->
+    names = ["u#{i}" for i=1,60]
+    code = "#{table.concat names, ", "} = #{table.concat ["'#{n}'" for n in *names], ", "}\n" ..
+      "class Test extends Widget\n  content: =>\n    text #{table.concat names, ", "}\n" ..
+      "    div class: 'a', 'static'\n    td @v\n"
+
+    optimize = require "lapis.moonscript.widget_optimizer"
+    tree, count = optimize assert parse.string code
+    assert.same 2, count
+    assert loadstring (compile.tree tree)
 
   it "leaves very large functions alone", ->
     -- LuaJIT can't load a loop with too much code in it

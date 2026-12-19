@@ -6,6 +6,10 @@
 -- string `<a class="title"`, a runtime attribute write for href, and an
 -- escaped write of name.
 --
+-- When the first argument isn't a literal it could be a table of attributes,
+-- so `td value` tests the type of value when it runs. A table goes to the
+-- regular builder, anything else is written as content.
+--
 -- A block passed as the content of an element is moved into the method, so
 -- `div class: "a", -> span "b"` runs the body between the write of the open
 -- tag and the write of the close tag without creating a function.
@@ -77,6 +81,15 @@ MIN_INLINE_BUDGET = 40
 -- adds its code to the function around it. Functions with more syntax nodes
 -- than this are left alone
 MAX_FUNCTION_NODES = 7500
+
+-- a call that tests the type of its first argument has more instructions for
+-- its size than anything else that is lowered, so a function only gets this
+-- many of them
+MAX_FUNCTION_GUARDS = 300
+
+copy_tree = (node) ->
+  return node unless type(node) == "table"
+  setmetatable {k, copy_tree(v) for k, v in pairs node}, getmetatable node
 
 local inlinable
 
@@ -416,6 +429,9 @@ is_multi = (node) ->
     else
       true
 
+-- these are parsed as names
+KEYWORD_VALUES = { true: true, false: true, nil: true }
+
 is_block = (node) ->
   is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
 
@@ -475,17 +491,24 @@ inlinable = do
 -- that order, an argument is stored in a temporary when evaluating it could
 -- run other code, or when a later argument could change what it evaluates to.
 class Lowering
-  new: (@bound_names, @used_names, @allow_inline=true) =>
+  new: (@bound_names, @used_names, @allow_inline=true, @allow_guards=true) =>
     @temp_count = 0
     @lowered_count = 0
     @temp_budget = 0
     @inline = false
     @inlined_count = 0
+    @guard_budget = 0
+
+    @type_name = "_wo_type"
+    while @used_names[@type_name]
+      @type_name ..= "_"
 
   -- lower the body of a function, limiting temporaries to what fits
   function_body: (fn) =>
     outer_budget, outer_inline, outer_buffer = @temp_budget, @inline, @buffer_name
+    outer_guards = @guard_budget
     @buffer_name = nil
+    @guard_budget = @allow_guards and MAX_FUNCTION_GUARDS or 0
 
     budget = MAX_FUNCTION_LOCALS - estimate_locals fn, (stm) -> @tag_name(stm) != nil
     @inline = @allow_inline and budget >= MIN_INLINE_BUDGET and function_size(fn, true) <= MAX_FUNCTION_NODES
@@ -500,6 +523,7 @@ class Lowering
       @temp_budget = 0
     fn[5] = @statements fn[5]
     @temp_budget, @inline, @buffer_name = outer_budget, outer_inline, outer_buffer
+    @guard_budget = outer_guards
 
   temp_name: =>
     while true
@@ -523,7 +547,11 @@ class Lowering
     last_call = 0
     first_attr = nil
     for i, slot in ipairs slots
-      unless is_pure slot[1][slot[2]]
+      node = slot[1][slot[2]]
+      -- a name that isn't bound in the file is a global, and reading one
+      -- can run a metamethod
+      is_global = is_node(node, "ref") and not @bound_names[node[2]] and not KEYWORD_VALUES[node[2]]
+      if is_global or not is_pure node
         last_call = i
 
       if slot[1][1] == "attr"
@@ -584,6 +612,7 @@ class Lowering
     writes = {}
     slots = {}
     has_attributes = false
+    dynamic_first = false
 
     if is_element
       table.insert writes, {"static", "<#{name}"}
@@ -599,9 +628,15 @@ class Lowering
           table.insert writes, op
 
         has_attributes = true
-      elseif first != nil
-        -- a first argument of unknown type could be a table of attributes
-        return nil unless is_truthy first
+      elseif first != nil and not is_truthy first
+        -- a first argument of unknown type could be a table of attributes,
+        -- so its type is tested when it runs
+        return nil if VOID_TAGS[name] or @guard_budget <= 0
+
+        for arg in *args
+          return nil if is_node arg, "fndef"
+
+        dynamic_first = true
 
     contents = [args[i] for i=(has_attributes and 2 or 1),#args]
 
@@ -657,9 +692,10 @@ class Lowering
           -- nothing has been written yet, so it can be evaluated in place
           continue unless next writes
           "hold"
-        elseif k == 1 and guard
-          -- evaluated once, then tested and written
-          not is_node node, "ref"
+        elseif k == 1 and (guard or dynamic_first)
+          -- evaluated once, then tested and written. A name is read once
+          -- too, since reading a global can run a metamethod
+          true
 
         table.insert slots, {nodes, k, force}
 
@@ -676,28 +712,47 @@ class Lowering
     -- one more local is used for the buffer
     return nil if @count_temps(ops) + 1 > @temp_budget
 
+    target = ops
+    if dynamic_first
+      target = {}
+      @guard_budget -= 1
+
+    local content
     for op in *writes
       if nodes = (op[1] == "escaped" or op[1] == "raw") and op[2]
         op[4] = nodes.extra
         nodes.extra = nil
+        content or= op
 
-      table.insert ops, op
+      table.insert target, op
+
+    if dynamic_first
+      table.insert ops, {"guard", name, content[2], target, content[4]}
+      @uses_type = true
 
     @lowered_count += 1
     ops
 
   emit: (ops, pos) =>
-    merged = {}
-    for op in *ops
-      last = merged[#merged]
-      if op[1] == "static" and last and last[1] == "static"
-        last[2] ..= op[2]
-      else
-        table.insert merged, {unpack op}
-
     buffer_calls = 0
-    for op in *merged
-      buffer_calls += 1 unless op[1] == "eval" or op[1] == "block"
+
+    merge = (ops) ->
+      merged = {}
+      for op in *ops
+        last = merged[#merged]
+        if op[1] == "static" and last and last[1] == "static"
+          last[2] ..= op[2]
+        elseif op[1] == "guard"
+          table.insert merged, {"guard", op[2], op[3], merge(op[4]), op[5]}
+        else
+          table.insert merged, {unpack op}
+
+      for op in *merged
+        buffer_calls += 1 unless op[1] == "eval" or op[1] == "block" or op[1] == "guard"
+
+      merged
+
+    merged = merge ops
 
     self_buffer = {"self", "_buffer", [-1]: pos}
 
@@ -727,28 +782,57 @@ class Lowering
     unless buffer == self_buffer or buffer == outer_buffer
       table.insert out, {"assign", {buffer}, {outer_buffer or self_buffer}, [-1]: pos}
 
-    for op in *merged
-      table.insert out, switch op[1]
-        when "static"
-          call "write", { string_node op[2], pos }
-        when "eval"
-          {"assign", {{"ref", op[2], [-1]: pos}}, {op[3]}, [-1]: pos}
-        when "hold"
-          {"assign", {{"ref", op[2], [-1]: pos}, {"ref", op[3], [-1]: pos}}, {call "hold", {op[4]}}, [-1]: pos}
-        when "attr"
-          call "attr", { string_node(op[2], pos), op[3] }
-        when "block"
-          {"do", op[2], [-1]: pos}
-        when "escaped", "raw"
-          write = if op[4]
-            call op[1] == "raw" and "write_held" or "write_escaped_held", { op[2][1], op[4] }
-          else
-            call op[1] == "raw" and "write" or "write_escaped", op[2]
+    local emit_ops
+    emit_ops = (merged, out) ->
+      for op in *merged
+        table.insert out, switch op[1]
+          when "guard"
+            {_, name, nodes, inner, extra} = op
 
-          if op[3]
-            {"if", op[2][1], {write}, [-1]: pos}
-          else
-            write
+            -- a table is a set of attributes, which the regular builder handles
+            builder = if extra
+              call "element_held", { string_node(name, pos), copy_tree(nodes[1]), copy_tree(extra) }
+            else
+              {
+                "chain"
+                {"ref", name, [-1]: pos}
+                {"call", [copy_tree(node) for node in *nodes]}
+                [-1]: pos
+              }
+
+            is_table = {
+              "exp"
+              {"chain", {"ref", @type_name, [-1]: pos}, {"call", { copy_tree nodes[1] }}, [-1]: pos}
+              "=="
+              string_node "table", pos
+              [-1]: pos
+            }
+
+            {"if", is_table, {builder}, {"else", emit_ops(inner, {})}, [-1]: pos}
+          when "static"
+            call "write", { string_node op[2], pos }
+          when "eval"
+            {"assign", {{"ref", op[2], [-1]: pos}}, {op[3]}, [-1]: pos}
+          when "hold"
+            {"assign", {{"ref", op[2], [-1]: pos}, {"ref", op[3], [-1]: pos}}, {call "hold", {op[4]}}, [-1]: pos}
+          when "attr"
+            call "attr", { string_node(op[2], pos), op[3] }
+          when "block"
+            {"do", op[2], [-1]: pos}
+          when "escaped", "raw"
+            write = if op[4]
+              call op[1] == "raw" and "write_held" or "write_escaped_held", { op[2][1], op[4] }
+            else
+              call op[1] == "raw" and "write" or "write_escaped", op[2]
+
+            if op[3]
+              {"if", op[2][1], {write}, [-1]: pos}
+            else
+              write
+
+      out
+
+    emit_ops merged, out
 
     if #out == 1 and out[1][1] == "chain"
       out[1]
@@ -879,24 +963,23 @@ class Lowering
         continue unless is_node(value, "fndef") and value[4] == "fat"
         @function_body value
 
-lower_tree = (tree, opts, allow_inline) ->
+lower_tree = (tree, opts, allow_inline, allow_guards) ->
   bound_names = collect_bound_names tree
 
   if opts and opts.skip
     for name in *opts.skip
       bound_names[name] = true
 
-  lowering = Lowering bound_names, collect_used_names(tree), allow_inline
+  lowering = Lowering bound_names, collect_used_names(tree), allow_inline, allow_guards
 
   for stm in *tree
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
       lowering\class_body stm[4]
 
-  tree, lowering.lowered_count, lowering.inlined_count
+  if lowering.uses_type
+    table.insert tree, 1, {"assign", {{"ref", lowering.type_name}}, {{"ref", "type"}}, [-1]: 0}
 
-copy_tree = (node) ->
-  return node unless type(node) == "table"
-  setmetatable {k, copy_tree(v) for k, v in pairs node}, getmetatable node
+  tree, lowering.lowered_count, lowering.inlined_count
 
 -- compiles the tree to check that Lua accepts the result, a function can go
 -- over one of Lua's limits when code is added to it
@@ -907,13 +990,14 @@ loads = (tree) ->
 
 -- The locals a function will have are only estimated, so the result is
 -- checked. If it doesn't load the tree is lowered again without moving blocks
--- into their methods, and if that doesn't load it's returned as it was
+-- into their methods, then also without the type tests that use an upvalue,
+-- and if that doesn't load it's returned as it was
 optimize = (tree, opts) ->
   if opts and opts.verify == false
-    return lower_tree tree, opts, true
+    return lower_tree tree, opts, true, true
 
-  for allow_inline in *{true, false}
-    out, lowered, inlined = lower_tree copy_tree(tree), opts, allow_inline
+  for {allow_inline, allow_guards} in *{{true, true}, {false, true}, {false, false}}
+    out, lowered, inlined = lower_tree copy_tree(tree), opts, allow_inline, allow_guards
     return tree, 0, 0 if lowered == 0
     return out, lowered, inlined if loads out
 

@@ -298,6 +298,12 @@ class Buffer
     else
       @write_escaped first
 
+  element_held: (name, first, extra) =>
+    if extra
+      element @, name, first, unpack extra, 1, extra.n
+    else
+      element @, name, first
+
   write_escaped: (thing, next_thing, ...) =>
     switch type thing
       when "string"

@@ -152,6 +152,20 @@ local MAX_TEMPS = 100
 local MAX_FUNCTION_LOCALS = 150
 local MIN_INLINE_BUDGET = 40
 local MAX_FUNCTION_NODES = 7500
+local MAX_FUNCTION_GUARDS = 300
+local copy_tree
+copy_tree = function(node)
+  if not (type(node) == "table") then
+    return node
+  end
+  return setmetatable((function()
+    local _tbl_0 = { }
+    for k, v in pairs(node) do
+      _tbl_0[k] = copy_tree(v)
+    end
+    return _tbl_0
+  end)(), getmetatable(node))
+end
 local inlinable
 local function_size
 do
@@ -631,6 +645,11 @@ is_multi = function(node)
     return true
   end
 end
+local KEYWORD_VALUES = {
+  ["true"] = true,
+  ["false"] = true,
+  ["nil"] = true
+}
 local is_block
 is_block = function(node)
   return is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
@@ -702,7 +721,9 @@ do
   local _base_0 = {
     function_body = function(self, fn)
       local outer_budget, outer_inline, outer_buffer = self.temp_budget, self.inline, self.buffer_name
+      local outer_guards = self.guard_budget
       self.buffer_name = nil
+      self.guard_budget = self.allow_guards and MAX_FUNCTION_GUARDS or 0
       local budget = MAX_FUNCTION_LOCALS - estimate_locals(fn, function(stm)
         return self:tag_name(stm) ~= nil
       end)
@@ -716,6 +737,7 @@ do
       end
       fn[5] = self:statements(fn[5])
       self.temp_budget, self.inline, self.buffer_name = outer_budget, outer_inline, outer_buffer
+      self.guard_budget = outer_guards
     end,
     temp_name = function(self)
       while true do
@@ -746,7 +768,9 @@ do
       local last_call = 0
       local first_attr = nil
       for i, slot in ipairs(slots) do
-        if not (is_pure(slot[1][slot[2]])) then
+        local node = slot[1][slot[2]]
+        local is_global = is_node(node, "ref") and not self.bound_names[node[2]] and not KEYWORD_VALUES[node[2]]
+        if is_global or not is_pure(node) then
           last_call = i
         end
         if slot[1][1] == "attr" then
@@ -853,6 +877,7 @@ do
       local writes = { }
       local slots = { }
       local has_attributes = false
+      local dynamic_first = false
       if is_element then
         table.insert(writes, {
           "static",
@@ -875,10 +900,17 @@ do
             table.insert(writes, op)
           end
           has_attributes = true
-        elseif first ~= nil then
-          if not (is_truthy(first)) then
+        elseif first ~= nil and not is_truthy(first) then
+          if VOID_TAGS[name] or self.guard_budget <= 0 then
             return nil
           end
+          for _index_0 = 1, #args do
+            local arg = args[_index_0]
+            if is_node(arg, "fndef") then
+              return nil
+            end
+          end
+          dynamic_first = true
         end
       end
       local contents
@@ -997,8 +1029,8 @@ do
                     break
                   end
                   force = "hold"
-                elseif k == 1 and guard then
-                  force = not is_node(node, "ref")
+                elseif k == 1 and (guard or dynamic_first) then
+                  force = true
                 end
                 table.insert(slots, {
                   nodes,
@@ -1037,6 +1069,12 @@ do
       if self:count_temps(ops) + 1 > self.temp_budget then
         return nil
       end
+      local target = ops
+      if dynamic_first then
+        target = { }
+        self.guard_budget = self.guard_budget - 1
+      end
+      local content
       for _index_0 = 1, #writes do
         local op = writes[_index_0]
         do
@@ -1044,34 +1082,58 @@ do
           if nodes then
             op[4] = nodes.extra
             nodes.extra = nil
+            content = content or op
           end
         end
-        table.insert(ops, op)
+        table.insert(target, op)
+      end
+      if dynamic_first then
+        table.insert(ops, {
+          "guard",
+          name,
+          content[2],
+          target,
+          content[4]
+        })
+        self.uses_type = true
       end
       self.lowered_count = self.lowered_count + 1
       return ops
     end,
     emit = function(self, ops, pos)
-      local merged = { }
-      for _index_0 = 1, #ops do
-        local op = ops[_index_0]
-        local last = merged[#merged]
-        if op[1] == "static" and last and last[1] == "static" then
-          local _update_0 = 2
-          last[_update_0] = last[_update_0] .. op[2]
-        else
-          table.insert(merged, {
-            unpack(op)
-          })
-        end
-      end
       local buffer_calls = 0
-      for _index_0 = 1, #merged do
-        local op = merged[_index_0]
-        if not (op[1] == "eval" or op[1] == "block") then
-          buffer_calls = buffer_calls + 1
+      local merge
+      merge = function(ops)
+        local merged = { }
+        for _index_0 = 1, #ops do
+          local op = ops[_index_0]
+          local last = merged[#merged]
+          if op[1] == "static" and last and last[1] == "static" then
+            local _update_0 = 2
+            last[_update_0] = last[_update_0] .. op[2]
+          elseif op[1] == "guard" then
+            table.insert(merged, {
+              "guard",
+              op[2],
+              op[3],
+              merge(op[4]),
+              op[5]
+            })
+          else
+            table.insert(merged, {
+              unpack(op)
+            })
+          end
         end
+        for _index_0 = 1, #merged do
+          local op = merged[_index_0]
+          if not (op[1] == "eval" or op[1] == "block" or op[1] == "guard") then
+            buffer_calls = buffer_calls + 1
+          end
+        end
+        return merged
       end
+      local merged = merge(ops)
       local self_buffer = {
         "self",
         "_buffer",
@@ -1129,87 +1191,159 @@ do
           [-1] = pos
         })
       end
-      for _index_0 = 1, #merged do
-        local op = merged[_index_0]
-        table.insert(out, (function()
-          local _exp_0 = op[1]
-          if "static" == _exp_0 then
-            return call("write", {
-              string_node(op[2], pos)
-            })
-          elseif "eval" == _exp_0 then
-            return {
-              "assign",
-              {
-                {
-                  "ref",
-                  op[2],
+      local emit_ops
+      emit_ops = function(merged, out)
+        for _index_0 = 1, #merged do
+          local op = merged[_index_0]
+          table.insert(out, (function()
+            local _exp_0 = op[1]
+            if "guard" == _exp_0 then
+              local _, name, nodes, inner, extra
+              _, name, nodes, inner, extra = op[1], op[2], op[3], op[4], op[5]
+              local builder
+              if extra then
+                builder = call("element_held", {
+                  string_node(name, pos),
+                  copy_tree(nodes[1]),
+                  copy_tree(extra)
+                })
+              else
+                builder = {
+                  "chain",
+                  {
+                    "ref",
+                    name,
+                    [-1] = pos
+                  },
+                  {
+                    "call",
+                    (function()
+                      local _accum_0 = { }
+                      local _len_0 = 1
+                      for _index_1 = 1, #nodes do
+                        local node = nodes[_index_1]
+                        _accum_0[_len_0] = copy_tree(node)
+                        _len_0 = _len_0 + 1
+                      end
+                      return _accum_0
+                    end)()
+                  },
                   [-1] = pos
                 }
-              },
-              {
-                op[3]
-              },
-              [-1] = pos
-            }
-          elseif "hold" == _exp_0 then
-            return {
-              "assign",
-              {
+              end
+              local is_table = {
+                "exp",
                 {
-                  "ref",
-                  op[2],
+                  "chain",
+                  {
+                    "ref",
+                    self.type_name,
+                    [-1] = pos
+                  },
+                  {
+                    "call",
+                    {
+                      copy_tree(nodes[1])
+                    }
+                  },
                   [-1] = pos
                 },
-                {
-                  "ref",
-                  op[3],
-                  [-1] = pos
-                }
-              },
-              {
-                call("hold", {
-                  op[4]
-                })
-              },
-              [-1] = pos
-            }
-          elseif "attr" == _exp_0 then
-            return call("attr", {
-              string_node(op[2], pos),
-              op[3]
-            })
-          elseif "block" == _exp_0 then
-            return {
-              "do",
-              op[2],
-              [-1] = pos
-            }
-          elseif "escaped" == _exp_0 or "raw" == _exp_0 then
-            local write
-            if op[4] then
-              write = call(op[1] == "raw" and "write_held" or "write_escaped_held", {
-                op[2][1],
-                op[4]
-              })
-            else
-              write = call(op[1] == "raw" and "write" or "write_escaped", op[2])
-            end
-            if op[3] then
+                "==",
+                string_node("table", pos),
+                [-1] = pos
+              }
               return {
                 "if",
-                op[2][1],
+                is_table,
                 {
-                  write
+                  builder
+                },
+                {
+                  "else",
+                  emit_ops(inner, { })
                 },
                 [-1] = pos
               }
-            else
-              return write
+            elseif "static" == _exp_0 then
+              return call("write", {
+                string_node(op[2], pos)
+              })
+            elseif "eval" == _exp_0 then
+              return {
+                "assign",
+                {
+                  {
+                    "ref",
+                    op[2],
+                    [-1] = pos
+                  }
+                },
+                {
+                  op[3]
+                },
+                [-1] = pos
+              }
+            elseif "hold" == _exp_0 then
+              return {
+                "assign",
+                {
+                  {
+                    "ref",
+                    op[2],
+                    [-1] = pos
+                  },
+                  {
+                    "ref",
+                    op[3],
+                    [-1] = pos
+                  }
+                },
+                {
+                  call("hold", {
+                    op[4]
+                  })
+                },
+                [-1] = pos
+              }
+            elseif "attr" == _exp_0 then
+              return call("attr", {
+                string_node(op[2], pos),
+                op[3]
+              })
+            elseif "block" == _exp_0 then
+              return {
+                "do",
+                op[2],
+                [-1] = pos
+              }
+            elseif "escaped" == _exp_0 or "raw" == _exp_0 then
+              local write
+              if op[4] then
+                write = call(op[1] == "raw" and "write_held" or "write_escaped_held", {
+                  op[2][1],
+                  op[4]
+                })
+              else
+                write = call(op[1] == "raw" and "write" or "write_escaped", op[2])
+              end
+              if op[3] then
+                return {
+                  "if",
+                  op[2][1],
+                  {
+                    write
+                  },
+                  [-1] = pos
+                }
+              else
+                return write
+              end
             end
-          end
-        end)())
+          end)())
+        end
+        return out
       end
+      emit_ops(merged, out)
       if #out == 1 and out[1][1] == "chain" then
         return out[1]
       else
@@ -1414,16 +1548,24 @@ do
   }
   _base_0.__index = _base_0
   _class_0 = setmetatable({
-    __init = function(self, bound_names, used_names, allow_inline)
+    __init = function(self, bound_names, used_names, allow_inline, allow_guards)
       if allow_inline == nil then
         allow_inline = true
       end
-      self.bound_names, self.used_names, self.allow_inline = bound_names, used_names, allow_inline
+      if allow_guards == nil then
+        allow_guards = true
+      end
+      self.bound_names, self.used_names, self.allow_inline, self.allow_guards = bound_names, used_names, allow_inline, allow_guards
       self.temp_count = 0
       self.lowered_count = 0
       self.temp_budget = 0
       self.inline = false
       self.inlined_count = 0
+      self.guard_budget = 0
+      self.type_name = "_wo_type"
+      while self.used_names[self.type_name] do
+        self.type_name = self.type_name .. "_"
+      end
     end,
     __base = _base_0,
     __name = "Lowering"
@@ -1439,7 +1581,7 @@ do
   Lowering = _class_0
 end
 local lower_tree
-lower_tree = function(tree, opts, allow_inline)
+lower_tree = function(tree, opts, allow_inline, allow_guards)
   local bound_names = collect_bound_names(tree)
   if opts and opts.skip then
     local _list_0 = opts.skip
@@ -1448,27 +1590,32 @@ lower_tree = function(tree, opts, allow_inline)
       bound_names[name] = true
     end
   end
-  local lowering = Lowering(bound_names, collect_used_names(tree), allow_inline)
+  local lowering = Lowering(bound_names, collect_used_names(tree), allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1] then
       lowering:class_body(stm[4])
     end
   end
-  return tree, lowering.lowered_count, lowering.inlined_count
-end
-local copy_tree
-copy_tree = function(node)
-  if not (type(node) == "table") then
-    return node
+  if lowering.uses_type then
+    table.insert(tree, 1, {
+      "assign",
+      {
+        {
+          "ref",
+          lowering.type_name
+        }
+      },
+      {
+        {
+          "ref",
+          "type"
+        }
+      },
+      [-1] = 0
+    })
   end
-  return setmetatable((function()
-    local _tbl_0 = { }
-    for k, v in pairs(node) do
-      _tbl_0[k] = copy_tree(v)
-    end
-    return _tbl_0
-  end)(), getmetatable(node))
+  return tree, lowering.lowered_count, lowering.inlined_count
 end
 local loads
 loads = function(tree)
@@ -1481,15 +1628,27 @@ end
 local optimize
 optimize = function(tree, opts)
   if opts and opts.verify == false then
-    return lower_tree(tree, opts, true)
+    return lower_tree(tree, opts, true, true)
   end
   local _list_0 = {
-    true,
-    false
+    {
+      true,
+      true
+    },
+    {
+      false,
+      true
+    },
+    {
+      false,
+      false
+    }
   }
   for _index_0 = 1, #_list_0 do
-    local allow_inline = _list_0[_index_0]
-    local out, lowered, inlined = lower_tree(copy_tree(tree), opts, allow_inline)
+    local _des_0 = _list_0[_index_0]
+    local allow_inline, allow_guards
+    allow_inline, allow_guards = _des_0[1], _des_0[2]
+    local out, lowered, inlined = lower_tree(copy_tree(tree), opts, allow_inline, allow_guards)
     if lowered == 0 then
       return tree, 0, 0
     end
