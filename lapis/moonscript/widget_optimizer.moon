@@ -1,49 +1,34 @@
 
--- Syntax tree transform that lowers html builder calls in widget methods into
--- direct buffer writes. Use with: moonc --transform
+-- a MoonScript compatible transformer that can optimize a MoonScript
+-- class-based Lapis widget's rendering code. Use with moonc --transform
 --
--- `a class: "title", href: url, name` becomes a write of the precomputed
--- string `<a class="title"`, a runtime attribute write for href, and an
--- escaped write of name.
+-- optimizations include:
+-- * rendering static HTML into string fragments, supports interleaving chunks of HTML and dynamic content
+-- * flattening function callbacks passed to element builders into the top-level scope to avoid unnecessary allocation of functions and stack pushes with function calls.
+-- * merging adjacent HTML string fragments into single writes
+-- * stripping the use of the buffer's function environment scope where possible so that the functions are not dependent on a function environment when rendering
+--   * The conversion from the scope's builder function to a buffer call is only done for approved list of tags, listed below
+-- * marking widget methods that have no dependency on the function environment using a sentinel function environment
+--   * Marked functions do not need the function lock since no state needs to be preserved across yields, so they can take a fast path when being called
 --
--- `element "table", ...` with a literal name is lowered like a tag with that
--- name.
+-- what gets rewritten:
+-- * only instance methods of the classes in the file, along with the control flow and callbacks nested in them. Every class in the file is assumed to be a widget or a mixin for one
+-- * anything the transformer doesn't understand is left as a regular builder call
 --
--- When the first argument isn't a literal it could be a table of attributes,
--- so `td value` tests the type of value when it runs. A table goes to the
--- regular builder, anything else is written as content.
+-- examples:
+-- * `a class: "title", href: url, name` writes the static string `<a class="title"`, then the href attribute at runtime, then name escaped
+-- * `div class: "a", -> span "b"` writes `<div class="a"><span>b</span></div>` as a single string, no function is created
+-- * `td value` checks the type of value at runtime since it could be a table of attributes. A table goes to the regular builder, anything else is written as content
+-- * `element "table", ...` with a literal name is treated like a tag with that name
+-- * `widget Thing!` and other calls left for the builder are called on the buffer directly, `@_buffer\render_widget Thing!`, without looking up the name in the buffer's scope
+
+-- output differences for optimized widgets:
+-- * attributes are written in source order, instead of the default hash table order
+-- * optimized code depends on `@_buffer`, so a valid self must be available in all methods when rendering
+-- * a callback written in an optimized method always writes to the self's buffer, even if it's passed to a different buffer
+-- * marked methods and the functions created inside of them all share the global sentinel function environment, not a unique per-render object, so it should not be edited
 --
--- A block passed as the content of an element is moved into the method, so
--- `div class: "a", -> span "b"` runs the body between the write of the open
--- tag and the write of the close tag without creating a function.
---
--- A call that is left for the builder, like `widget Thing!` or a tag with a
--- table of attributes that isn't a literal, is made on the buffer directly:
--- `@_buffer\render_widget Thing!`. The name isn't looked up in the scope of
--- the buffer.
---
--- A method that is left reading no global other than the ones Lua provides
--- is wrapped with `_mark_direct` from lapis.html. The buffer calls a direct
--- method as it is, where it calls any other method as a copy that has the
--- scope of the buffer for an environment.
---
--- Only statements inside instance methods of the classes in a file are
--- rewritten, along with the control flow and tag blocks nested in them.
--- Anything that isn't understood is left for the regular builder. Every
--- class is taken to be a widget, or to have methods that are included into
--- widgets, so the transform is only for files of those.
---
--- Differences from the regular builder:
---
--- * Attributes are written in source order, the regular builder writes them
---   in hash table order.
--- * Lowered code writes to `@_buffer`, so a lowered method must be called
---   with the widget that is currently rendering as self. Calling it with
---   another widget instance as self is an error.
--- * The regular builder calls a global function if one exists with the name
---   of the tag. The transform only knows about names in the file it is
---   compiling. Use `configure` to list other names that must not be lowered:
---
+-- configuration:
 --     require("lapis.moonscript.widget_optimizer").configure skip: {"time"}
 
 import escape, RESERVED_NAMES from require "lapis.html"

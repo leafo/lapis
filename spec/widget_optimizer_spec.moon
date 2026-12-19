@@ -1067,3 +1067,80 @@ class Test extends Widget
       import render_html from require "lapis.html"
       fn = _G.setfenv (-> text type tostring), { :type }
       assert.same "nil", render_html fn
+
+  it "renders the same when renders are interleaved", ->
+    body = [[
+  content: =>
+    div class: "page", ->
+      coroutine.yield!
+      @section "rows #{@id}", ->
+        for i=1,3
+          @row i
+          coroutine.yield!
+      raw capture ->
+        coroutine.yield!
+        em "captured #{@id}"
+      later = @later!
+      coroutine.yield!
+      div later
+      if @depth
+        widget @@ id: "#{@id}.child"
+      unknown_tag "tail #{@id}"
+
+  section: (title, fn) =>
+    section ->
+      h2 title
+      coroutine.yield!
+      fn!
+
+  row: (i) =>
+    li id: "#{@id}_#{i}", ->
+      coroutine.yield!
+      text "row #{i} of #{@id}"
+      @badge i
+
+  badge: (i) =>
+    coroutine.yield!
+    span i
+
+  later: =>
+    -> unknown_tag tostring @id
+]]
+
+    alone = (cls, id) ->
+      co = coroutine.create -> cls(:id, depth: true)\render_to_string!
+      local out
+      while coroutine.status(co) != "dead"
+        out = select 2, assert coroutine.resume co
+      out
+
+    interleaved = (cls, count, seed) ->
+      renders = for i=1,count
+        coroutine.create -> cls(id: "r#{i}", depth: true)\render_to_string!
+
+      outs, remaining = {}, count
+      while remaining > 0
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        pick = math.floor seed / 65536
+        i = pick % count + 1
+        co = renders[i]
+        continue if coroutine.status(co) == "dead"
+        for step=1,pick % 3 + 1
+          out = select 2, assert coroutine.resume co
+          if coroutine.status(co) == "dead"
+            outs[i] = out
+            remaining -= 1
+            break
+      outs
+
+    plain = load_widget body
+    optimized = load_widget body, true
+
+    assert.same alone(plain, "r1"), alone(optimized, "r1")
+    assert.truthy alone(optimized, "r1")\find "<li id=\"r1.child_3\">row 3 of r1.child<span>3</span></li>", 1, true
+
+    for cls in *{plain, optimized}
+      for seed=1,20
+        outs = interleaved cls, 6, seed
+        for i=1,6
+          assert.same alone(cls, "r#{i}"), outs[i]
