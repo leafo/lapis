@@ -190,7 +190,7 @@ _mark_direct = do
 
     direct_env = by_env[env]
     unless direct_env
-      direct_env = setmetatable {}, __index: env, __newindex: env
+      direct_env = setmetatable {}, __index: env, __newindex: env, __metatable: false
       by_env[env] = direct_env
       direct_envs[direct_env] = true
 

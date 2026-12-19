@@ -999,6 +999,7 @@ class Helpers
       assert.equal Test.__base.content, in_content
       assert.equal Test.__base.helper, in_helper
       assert.equal nested, in_nested
+      assert.equal false, getmetatable getfenv in_content
 
   it "makes the methods that need no scope direct", ->
     code = [=[

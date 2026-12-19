@@ -326,7 +326,8 @@ do
     if not (direct_env) then
       direct_env = setmetatable({ }, {
         __index = env,
-        __newindex = env
+        __newindex = env,
+        __metatable = false
       })
       by_env[env] = direct_env
       direct_envs[direct_env] = true
