@@ -615,6 +615,39 @@ string_node = function(value, pos)
     [-1] = pos
   }
 end
+local SCOPED_STATEMENTS
+do
+  local _tbl_0 = { }
+  local _list_0 = {
+    "chain",
+    "if",
+    "unless",
+    "for",
+    "while",
+    "do"
+  }
+  for _index_0 = 1, #_list_0 do
+    local name = _list_0[_index_0]
+    _tbl_0[name] = true
+  end
+  SCOPED_STATEMENTS = _tbl_0
+end
+local declares
+declares = function(stms)
+  for _index_0 = 1, #stms do
+    local stm = stms[_index_0]
+    if is_node(stm, "decorated") and (is_node(stm[3], "if") or is_node(stm[3], "unless")) then
+      stm = stm[2]
+    end
+    if not (type(stm) == "table" and SCOPED_STATEMENTS[stm[1]]) then
+      return true
+    end
+    if stm[1] == "chain" and not is_node(stm[#stm], "call") then
+      return true
+    end
+  end
+  return false
+end
 local is_pure
 is_pure = function(node)
   local _exp_0 = type(node) == "table" and node[1]
@@ -1215,162 +1248,178 @@ do
       local emit_ops
       emit_ops = function(merged, out)
         for _index_0 = 1, #merged do
-          local op = merged[_index_0]
-          table.insert(out, (function()
-            local _exp_0 = op[1]
-            if "guard" == _exp_0 then
-              local _, name, nodes, inner, extra, by_name
-              _, name, nodes, inner, extra, by_name = op[1], op[2], op[3], op[4], op[5], op[6]
-              local builder
-              if extra then
-                builder = call("element_held", {
-                  string_node(name, pos),
-                  copy_tree(nodes[1]),
-                  copy_tree(extra)
-                })
-              else
-                local args
-                do
-                  local _accum_0 = { }
-                  local _len_0 = 1
-                  for _index_1 = 1, #nodes do
-                    local node = nodes[_index_1]
-                    _accum_0[_len_0] = copy_tree(node)
-                    _len_0 = _len_0 + 1
+          local _continue_0 = false
+          repeat
+            local op = merged[_index_0]
+            if op[1] == "block" and not declares(op[2]) then
+              local _list_0 = op[2]
+              for _index_1 = 1, #_list_0 do
+                local stm = _list_0[_index_1]
+                table.insert(out, stm)
+              end
+              _continue_0 = true
+              break
+            end
+            table.insert(out, (function()
+              local _exp_0 = op[1]
+              if "guard" == _exp_0 then
+                local _, name, nodes, inner, extra, by_name
+                _, name, nodes, inner, extra, by_name = op[1], op[2], op[3], op[4], op[5], op[6]
+                local builder
+                if extra then
+                  builder = call("element_held", {
+                    string_node(name, pos),
+                    copy_tree(nodes[1]),
+                    copy_tree(extra)
+                  })
+                else
+                  local args
+                  do
+                    local _accum_0 = { }
+                    local _len_0 = 1
+                    for _index_1 = 1, #nodes do
+                      local node = nodes[_index_1]
+                      _accum_0[_len_0] = copy_tree(node)
+                      _len_0 = _len_0 + 1
+                    end
+                    args = _accum_0
                   end
-                  args = _accum_0
+                  if by_name then
+                    table.insert(args, 1, string_node(name, pos))
+                  end
+                  builder = {
+                    "chain",
+                    {
+                      "ref",
+                      by_name and "element" or name,
+                      [-1] = pos
+                    },
+                    {
+                      "call",
+                      args
+                    },
+                    [-1] = pos
+                  }
                 end
-                if by_name then
-                  table.insert(args, 1, string_node(name, pos))
-                end
-                builder = {
-                  "chain",
+                local is_table = {
+                  "exp",
                   {
-                    "ref",
-                    by_name and "element" or name,
+                    "chain",
+                    {
+                      "ref",
+                      self.type_name,
+                      [-1] = pos
+                    },
+                    {
+                      "call",
+                      {
+                        copy_tree(nodes[1])
+                      }
+                    },
                     [-1] = pos
                   },
-                  {
-                    "call",
-                    args
-                  },
+                  "==",
+                  string_node("table", pos),
                   [-1] = pos
                 }
-              end
-              local is_table = {
-                "exp",
-                {
-                  "chain",
-                  {
-                    "ref",
-                    self.type_name,
-                    [-1] = pos
-                  },
-                  {
-                    "call",
-                    {
-                      copy_tree(nodes[1])
-                    }
-                  },
-                  [-1] = pos
-                },
-                "==",
-                string_node("table", pos),
-                [-1] = pos
-              }
-              return {
-                "if",
-                is_table,
-                {
-                  builder
-                },
-                {
-                  "else",
-                  emit_ops(inner, { })
-                },
-                [-1] = pos
-              }
-            elseif "static" == _exp_0 then
-              return call("write", {
-                string_node(op[2], pos)
-              })
-            elseif "eval" == _exp_0 then
-              return {
-                "assign",
-                {
-                  {
-                    "ref",
-                    op[2],
-                    [-1] = pos
-                  }
-                },
-                {
-                  op[3]
-                },
-                [-1] = pos
-              }
-            elseif "hold" == _exp_0 then
-              return {
-                "assign",
-                {
-                  {
-                    "ref",
-                    op[2],
-                    [-1] = pos
-                  },
-                  {
-                    "ref",
-                    op[3],
-                    [-1] = pos
-                  }
-                },
-                {
-                  call("hold", {
-                    op[4]
-                  })
-                },
-                [-1] = pos
-              }
-            elseif "attr" == _exp_0 then
-              return call("attr", {
-                string_node(op[2], pos),
-                op[3]
-              })
-            elseif "block" == _exp_0 then
-              return {
-                "do",
-                op[2],
-                [-1] = pos
-              }
-            elseif "escaped" == _exp_0 or "raw" == _exp_0 then
-              local write
-              if op[4] then
-                write = call(op[1] == "raw" and "write_held" or "write_escaped_held", {
-                  op[2][1],
-                  op[4]
-                })
-              else
-                write = call(op[1] == "raw" and "write" or "write_escaped", op[2])
-              end
-              if op[3] then
                 return {
                   "if",
-                  op[2][1],
+                  is_table,
                   {
-                    write
+                    builder
+                  },
+                  {
+                    "else",
+                    emit_ops(inner, { })
                   },
                   [-1] = pos
                 }
-              else
-                return write
+              elseif "static" == _exp_0 then
+                return call("write", {
+                  string_node(op[2], pos)
+                })
+              elseif "eval" == _exp_0 then
+                return {
+                  "assign",
+                  {
+                    {
+                      "ref",
+                      op[2],
+                      [-1] = pos
+                    }
+                  },
+                  {
+                    op[3]
+                  },
+                  [-1] = pos
+                }
+              elseif "hold" == _exp_0 then
+                return {
+                  "assign",
+                  {
+                    {
+                      "ref",
+                      op[2],
+                      [-1] = pos
+                    },
+                    {
+                      "ref",
+                      op[3],
+                      [-1] = pos
+                    }
+                  },
+                  {
+                    call("hold", {
+                      op[4]
+                    })
+                  },
+                  [-1] = pos
+                }
+              elseif "attr" == _exp_0 then
+                return call("attr", {
+                  string_node(op[2], pos),
+                  op[3]
+                })
+              elseif "block" == _exp_0 then
+                return {
+                  "do",
+                  op[2],
+                  [-1] = pos
+                }
+              elseif "escaped" == _exp_0 or "raw" == _exp_0 then
+                local write
+                if op[4] then
+                  write = call(op[1] == "raw" and "write_held" or "write_escaped_held", {
+                    op[2][1],
+                    op[4]
+                  })
+                else
+                  write = call(op[1] == "raw" and "write" or "write_escaped", op[2])
+                end
+                if op[3] then
+                  return {
+                    "if",
+                    op[2][1],
+                    {
+                      write
+                    },
+                    [-1] = pos
+                  }
+                else
+                  return write
+                end
               end
-            end
-          end)())
+            end)())
+            _continue_0 = true
+          until true
+          if not _continue_0 then
+            break
+          end
         end
         return out
       end
       emit_ops(merged, out)
-      if #out == 1 and out[1][1] == "chain" then
+      if #out == 1 and not declares(out) then
         return out[1]
       else
         return {
@@ -1523,7 +1572,16 @@ do
           end
           at_start = false
           if next(pending) then
-            table.insert(out, self:emit(pending, pending_pos))
+            local node = self:emit(pending, pending_pos)
+            if node[1] == "do" and not declares(node[2]) then
+              local _list_0 = node[2]
+              for _index_0 = 1, #_list_0 do
+                local stm = _list_0[_index_0]
+                table.insert(out, stm)
+              end
+            else
+              table.insert(out, node)
+            end
           end
           pending = nil
         end

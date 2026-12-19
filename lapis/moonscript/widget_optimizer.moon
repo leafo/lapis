@@ -401,6 +401,26 @@ string_node = (value, pos) ->
 
   {"string", '"', encoded, [-1]: pos}
 
+-- statements that keep the names they declare to themselves. `for x in *y`
+-- and `switch` are left out, they are compiled with a local in front of them
+SCOPED_STATEMENTS = {name, true for name in *{
+  "chain", "if", "unless", "for", "while", "do"
+}}
+
+-- if a list of statements may declare a name, so it needs a scope of its own
+declares = (stms) ->
+  for stm in *stms
+    -- `a if b` declares what the statement in front does
+    if is_node(stm, "decorated") and (is_node(stm[3], "if") or is_node(stm[3], "unless"))
+      stm = stm[2]
+
+    return true unless type(stm) == "table" and SCOPED_STATEMENTS[stm[1]]
+
+    -- a chain that isn't a call is assigned to a local to evaluate it
+    return true if stm[1] == "chain" and not is_node stm[#stm], "call"
+
+  false
+
 -- an expression that can't run other code when it is evaluated. Field
 -- access, operators and string interpolation can all run metamethods
 is_pure = (node) ->
@@ -795,6 +815,11 @@ class Lowering
     local emit_ops
     emit_ops = (merged, out) ->
       for op in *merged
+        if op[1] == "block" and not declares op[2]
+          for stm in *op[2]
+            table.insert out, stm
+          continue
+
         table.insert out, switch op[1]
           when "guard"
             {_, name, nodes, inner, extra, by_name} = op
@@ -846,7 +871,7 @@ class Lowering
 
     emit_ops merged, out
 
-    if #out == 1 and out[1][1] == "chain"
+    if #out == 1 and not declares out
       out[1]
     else
       {"do", out, [-1]: pos}
@@ -946,7 +971,12 @@ class Lowering
         at_start = false
 
         if next pending
-          table.insert out, @emit pending, pending_pos
+          node = @emit pending, pending_pos
+          if node[1] == "do" and not declares node[2]
+            for stm in *node[2]
+              table.insert out, stm
+          else
+            table.insert out, node
         pending = nil
 
     for stm in *stms

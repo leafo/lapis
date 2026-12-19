@@ -670,11 +670,13 @@ class Other extends Widget
     assert.same 1, count_inlined "    div ->\n      for i=1,2\n        continue if i == 1\n        text i\n"
 
   it "returns code that loads when the result goes over a limit of Lua", ->
-    -- nesting this deep loads, but not with the blocks that lowering adds
+    -- nesting this deep loads, but not with the blocks that lowering adds.
+    -- The assignment makes each block keep a scope of its own
     lines = {"  content: =>"}
     indent = 2
     for d=1,60
       table.insert lines, "#{string.rep "  ", indent}div class: 'd', ->"
+      table.insert lines, "#{string.rep "  ", indent + 1}x = d"
       table.insert lines, "#{string.rep "  ", indent + 1}for i=1,1"
       indent += 2
     table.insert lines, "#{string.rep "  ", indent}text 'x'"
@@ -762,6 +764,43 @@ class Other extends Widget
       span "a"
       @helper!
       span "b"
+]=]
+
+  it "only keeps a block in its own scope when it declares a name", ->
+    scopes = (body) ->
+      code = "import Widget from require 'lapis.html'\nclass Test extends Widget\n" .. body
+      optimize = require "lapis.moonscript.widget_optimizer"
+      lua_code = assert compile.tree (optimize assert parse.string code)
+      -- the class is compiled into a scope as well
+      select(2, lua_code\gsub "\n%s*do%f[\n]", "") - 1
+
+    -- one scope holds the local for the buffer
+    assert.same 1, scopes [=[
+  content: =>
+    div -> section -> ul ->
+      @helper!
+      li -> @helper! if @a
+]=]
+
+    assert.same 2, scopes [=[
+  content: =>
+    div -> section ->
+      name = @name
+      @helper name
+]=]
+
+    -- these are compiled with a local in front of them
+    assert.same 5, scopes [=[
+  content: =>
+    div -> @items.first
+    div ->
+      for item in *@items
+        text "x"
+    div ->
+      switch @kind
+        when 1
+          text "one"
+    div -> text "x" for item in *@items
 ]=]
 
   it "leaves very large functions alone", ->
