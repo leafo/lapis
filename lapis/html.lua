@@ -335,11 +335,50 @@ do
     return setfenv(fn, direct_env)
   end
 end
-local RESERVED_NAMES = {
-  ngx = true,
-  jit = true,
-  bit = true
-}
+local RESERVED_NAMES
+do
+  local _tbl_0 = { }
+  local _list_0 = {
+    "_G",
+    "_VERSION",
+    "assert",
+    "collectgarbage",
+    "coroutine",
+    "debug",
+    "error",
+    "getmetatable",
+    "io",
+    "ipairs",
+    "math",
+    "next",
+    "os",
+    "package",
+    "pairs",
+    "pcall",
+    "print",
+    "rawequal",
+    "rawget",
+    "rawset",
+    "require",
+    "select",
+    "setmetatable",
+    "string",
+    "table",
+    "tonumber",
+    "tostring",
+    "type",
+    "unpack",
+    "xpcall",
+    "ngx",
+    "jit",
+    "bit"
+  }
+  for _index_0 = 1, #_list_0 do
+    local name = _list_0[_index_0]
+    _tbl_0[name] = true
+  end
+  RESERVED_NAMES = _tbl_0
+end
 local Buffer
 do
   local _class_0
@@ -923,5 +962,6 @@ return {
   element = element,
   is_mixins_class = is_mixins_class,
   _mark_direct = _mark_direct,
+  RESERVED_NAMES = RESERVED_NAMES,
   CONTENT_FOR_PREFIX = CONTENT_FOR_PREFIX
 }

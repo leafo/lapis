@@ -196,10 +196,18 @@ _mark_direct = do
 
     setfenv fn, direct_env
 
--- globals that only some runtimes have. The scope of a buffer doesn't make
--- an element for one that's missing, `element "ngx"` writes a tag with that
--- name
-RESERVED_NAMES = { ngx: true, jit: true, bit: true }
+-- the globals of Lua 5.1, and globals that only some runtimes have. The scope
+-- of a buffer doesn't make an element for one that's missing, `element "ngx"`
+-- writes a tag with that name
+RESERVED_NAMES = {name, true for name in *{
+  "_G", "_VERSION", "assert", "collectgarbage", "coroutine", "debug", "error"
+  "getmetatable", "io", "ipairs", "math", "next", "os", "package", "pairs"
+  "pcall", "print", "rawequal", "rawget", "rawset", "require", "select"
+  "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack"
+  "xpcall"
+
+  "ngx", "jit", "bit"
+}}
 
 class Buffer
   builders: {
@@ -609,5 +617,5 @@ class Widget
     @_buffer = old_buffer
     return -- return nothing
 
-{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :_mark_direct, :CONTENT_FOR_PREFIX }
+{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :_mark_direct, :RESERVED_NAMES, :CONTENT_FOR_PREFIX }
 

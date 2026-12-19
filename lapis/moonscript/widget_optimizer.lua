@@ -1,5 +1,8 @@
-local escape
-escape = require("lapis.html").escape
+local escape, RESERVED_NAMES
+do
+  local _obj_0 = require("lapis.html")
+  escape, RESERVED_NAMES = _obj_0.escape, _obj_0.RESERVED_NAMES
+end
 local compile = require("moonscript.compile")
 local loadstring = loadstring or load
 local unpack = unpack or table.unpack
@@ -158,50 +161,7 @@ local KEYWORD_VALUES = {
   ["false"] = true,
   ["nil"] = true
 }
-local KNOWN_GLOBALS
-do
-  local _tbl_0 = { }
-  local _list_0 = {
-    "_G",
-    "_VERSION",
-    "assert",
-    "collectgarbage",
-    "coroutine",
-    "debug",
-    "error",
-    "getmetatable",
-    "io",
-    "ipairs",
-    "math",
-    "next",
-    "os",
-    "package",
-    "pairs",
-    "pcall",
-    "print",
-    "rawequal",
-    "rawget",
-    "rawset",
-    "require",
-    "select",
-    "setmetatable",
-    "string",
-    "table",
-    "tonumber",
-    "tostring",
-    "type",
-    "unpack",
-    "xpcall",
-    "ngx",
-    "jit",
-    "bit"
-  }
-  for _index_0 = 1, #_list_0 do
-    local name = _list_0[_index_0]
-    _tbl_0[name] = true
-  end
-  KNOWN_GLOBALS = _tbl_0
-end
+local KNOWN_GLOBALS = RESERVED_NAMES
 local copy_tree
 copy_tree = function(node, origin)
   if not (type(node) == "table") then

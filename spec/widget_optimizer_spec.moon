@@ -1062,3 +1062,8 @@ class Test extends Widget
 
     assert.same "nil<ngx>x</ngx>", plain!\render_to_string!
     assert.same "nil<ngx>x</ngx>", optimized!\render_to_string!
+
+    if _G.setfenv
+      import render_html from require "lapis.html"
+      fn = _G.setfenv (-> text type tostring), { :type }
+      assert.same "nil", render_html fn

@@ -46,7 +46,7 @@
 --
 --     require("lapis.moonscript.widget_optimizer").configure skip: {"time"}
 
-import escape from require "lapis.html"
+import escape, RESERVED_NAMES from require "lapis.html"
 
 compile = require "moonscript.compile"
 
@@ -106,17 +106,9 @@ MAX_FUNCTION_GUARDS = 300
 KEYWORD_VALUES = { true: true, false: true, nil: true }
 
 -- a method that reads no other global is called without the scope of the
--- buffer for an environment. These are the globals of Lua 5.1, and the names
--- that the scope of a buffer reserves for globals that may be missing
-KNOWN_GLOBALS = {name, true for name in *{
-  "_G", "_VERSION", "assert", "collectgarbage", "coroutine", "debug", "error"
-  "getmetatable", "io", "ipairs", "math", "next", "os", "package", "pairs"
-  "pcall", "print", "rawequal", "rawget", "rawset", "require", "select"
-  "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack"
-  "xpcall"
-
-  "ngx", "jit", "bit"
-}}
+-- buffer for an environment. These are the names that the scope of a buffer
+-- never makes an element for
+KNOWN_GLOBALS = RESERVED_NAMES
 
 -- when origin is passed, each copied name and function is stored in it with
 -- the node it is a copy of
