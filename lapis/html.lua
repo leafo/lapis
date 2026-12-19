@@ -309,12 +309,12 @@ local direct_envs = setmetatable({ }, {
   __mode = "k"
 })
 local supports_direct = _G.setfenv ~= nil
-local direct
+local _mark_direct
 do
   local by_env = setmetatable({ }, {
     __mode = "kv"
   })
-  direct = function(fn)
+  _mark_direct = function(fn)
     if not (supports_direct) then
       return fn
     end
@@ -496,7 +496,7 @@ do
         self:write(" ", name, '="', escape(value), '"')
       end
     end,
-    hold = function(self, first, ...)
+    _hold = function(self, first, ...)
       local count = select("#", ...)
       if count == 0 then
         return first
@@ -507,14 +507,14 @@ do
         }
       end
     end,
-    write_held = function(self, first, extra)
+    _write_held = function(self, first, extra)
       if extra then
         return self:write(first, unpack(extra, 1, extra.n))
       else
         return self:write(first)
       end
     end,
-    write_escaped_held = function(self, first, extra)
+    _write_escaped_held = function(self, first, extra)
       if extra then
         return self:write_escaped(first, unpack(extra, 1, extra.n))
       else
@@ -527,7 +527,7 @@ do
     capture = function(self, fn)
       return concat(self:with_temp(fn))
     end,
-    element_held = function(self, name, first, extra)
+    _element_held = function(self, name, first, extra)
       if extra then
         return element(self, name, first, unpack(extra, 1, extra.n))
       else
@@ -921,6 +921,6 @@ return {
   classnames = classnames,
   element = element,
   is_mixins_class = is_mixins_class,
-  direct = direct,
+  _mark_direct = _mark_direct,
   CONTENT_FOR_PREFIX = CONTENT_FOR_PREFIX
 }

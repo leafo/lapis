@@ -179,7 +179,7 @@ element = (buffer, name, attrs, ...) ->
 direct_envs = setmetatable {}, __mode: "k"
 supports_direct = _G.setfenv != nil
 
-direct = do
+_mark_direct = do
   -- the direct environment refers to the one it's for, so it's held weakly
   by_env = setmetatable {}, __mode: "kv"
   (fn) ->
@@ -311,23 +311,23 @@ class Buffer
 
     return
 
-  -- hold, write_held and write_escaped_held are used by code from the widget
+  -- _hold, _write_held and _write_escaped_held are used by code from the widget
   -- optimizer to keep every value returned by an expression that was
   -- evaluated before the tag around it was written
-  hold: (first, ...) =>
+  _hold: (first, ...) =>
     count = select "#", ...
     if count == 0
       first
     else
       first, { n: count, ... }
 
-  write_held: (first, extra) =>
+  _write_held: (first, extra) =>
     if extra
       @write first, unpack extra, 1, extra.n
     else
       @write first
 
-  write_escaped_held: (first, extra) =>
+  _write_escaped_held: (first, extra) =>
     if extra
       @write_escaped first, unpack extra, 1, extra.n
     else
@@ -338,7 +338,7 @@ class Buffer
   element: (name, ...) => element @, name, ...
   capture: (fn) => concat @with_temp fn
 
-  element_held: (name, first, extra) =>
+  _element_held: (name, first, extra) =>
     if extra
       element @, name, first, unpack extra, 1, extra.n
     else
@@ -609,5 +609,5 @@ class Widget
     @_buffer = old_buffer
     return -- return nothing
 
-{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :direct, :CONTENT_FOR_PREFIX }
+{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :_mark_direct, :CONTENT_FOR_PREFIX }
 

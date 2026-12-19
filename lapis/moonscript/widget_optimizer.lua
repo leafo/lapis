@@ -1389,7 +1389,7 @@ do
                 _, name, nodes, inner, extra = op[1], op[2], op[3], op[4], op[5]
                 local builder
                 if extra then
-                  builder = call("element_held", {
+                  builder = call("_element_held", {
                     string_node(name, pos),
                     copy_tree(nodes[1]),
                     copy_tree(extra)
@@ -1477,7 +1477,7 @@ do
                     }
                   },
                   {
-                    call("hold", {
+                    call("_hold", {
                       op[4]
                     })
                   },
@@ -1497,7 +1497,7 @@ do
               elseif "escaped" == _exp_0 or "raw" == _exp_0 then
                 local write
                 if op[4] then
-                  write = call(op[1] == "raw" and "write_held" or "write_escaped_held", {
+                  write = call(op[1] == "raw" and "_write_held" or "_write_escaped_held", {
                     op[2][1],
                     op[4]
                   })
@@ -2068,7 +2068,7 @@ direct_methods = function(tree, used_names, opts)
           },
           {
             "dot",
-            "direct"
+            "_mark_direct"
           },
           [-1] = 0
         }

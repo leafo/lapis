@@ -23,9 +23,9 @@
 -- the buffer.
 --
 -- A method that is left reading no global other than the ones Lua provides
--- is wrapped with `direct` from lapis.html. The buffer calls a direct method
--- as it is, where it calls any other method as a copy that has the scope of
--- the buffer for an environment.
+-- is wrapped with `_mark_direct` from lapis.html. The buffer calls a direct
+-- method as it is, where it calls any other method as a copy that has the
+-- scope of the buffer for an environment.
 --
 -- Only statements inside instance methods of the classes in a file are
 -- rewritten, along with the control flow and tag blocks nested in them.
@@ -914,7 +914,7 @@ class Lowering
 
             -- a table is a set of attributes, which the regular builder handles
             builder = if extra
-              call "element_held", { string_node(name, pos), copy_tree(nodes[1]), copy_tree(extra) }
+              call "_element_held", { string_node(name, pos), copy_tree(nodes[1]), copy_tree(extra) }
             else
               args = [copy_tree(node) for node in *nodes]
               table.insert args, 1, string_node(name, pos)
@@ -934,14 +934,14 @@ class Lowering
           when "eval"
             {"assign", {{"ref", op[2], [-1]: pos}}, {op[3]}, [-1]: pos}
           when "hold"
-            {"assign", {{"ref", op[2], [-1]: pos}, {"ref", op[3], [-1]: pos}}, {call "hold", {op[4]}}, [-1]: pos}
+            {"assign", {{"ref", op[2], [-1]: pos}, {"ref", op[3], [-1]: pos}}, {call "_hold", {op[4]}}, [-1]: pos}
           when "attr"
             call "attr", { string_node(op[2], pos), op[3] }
           when "block"
             {"do", op[2], [-1]: pos}
           when "escaped", "raw"
             write = if op[4]
-              call op[1] == "raw" and "write_held" or "write_escaped_held", { op[2][1], op[4] }
+              call op[1] == "raw" and "_write_held" or "_write_escaped_held", { op[2][1], op[4] }
             else
               call op[1] == "raw" and "write" or "write_escaped", op[2]
 
@@ -1183,7 +1183,7 @@ class Lowering
         @builder_calls value
 
 -- wraps the methods that read no global other than the known ones with the
--- direct function of lapis.html, returns how many
+-- _mark_direct function of lapis.html, returns how many
 direct_methods = (tree, used_names, opts) ->
   reads = global_reads tree
   return 0 unless reads
@@ -1227,7 +1227,7 @@ direct_methods = (tree, used_names, opts) ->
     table.insert tree, 1, {
       "assign"
       {{"ref", direct_name}}
-      {{"chain", {"ref", "require"}, {"call", {string_node "lapis.html", 0}}, {"dot", "direct"}, [-1]: 0}}
+      {{"chain", {"ref", "require"}, {"call", {string_node "lapis.html", 0}}, {"dot", "_mark_direct"}, [-1]: 0}}
       [-1]: 0
     }
 

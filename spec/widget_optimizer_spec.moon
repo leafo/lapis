@@ -972,11 +972,11 @@ class Helpers
     assert.same "plain:y", helpers.plain nil, "y"
 
   it "calls a direct function as it is", ->
-    import Widget, direct from require "lapis.html"
+    import Widget, _mark_direct from require "lapis.html"
     local in_content, in_helper, nested, in_nested
 
     class Test extends Widget
-      content: direct =>
+      content: _mark_direct =>
         in_content = debug.getinfo(1, "f").func
         @_buffer\write "a"
         @helper "b"
@@ -986,7 +986,7 @@ class Helpers
         @_buffer\write nested
         @plain!
 
-      helper: direct (v) =>
+      helper: _mark_direct (v) =>
         in_helper = debug.getinfo(1, "f").func
         @_buffer\write tostring v
 
