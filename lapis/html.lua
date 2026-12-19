@@ -305,6 +305,35 @@ element = function(buffer, name, attrs, ...)
     buffer:write("</", name, ">")
   end
 end
+local direct_envs = setmetatable({ }, {
+  __mode = "k"
+})
+local supports_direct = _G.setfenv ~= nil
+local direct
+do
+  local by_env = setmetatable({ }, {
+    __mode = "kv"
+  })
+  direct = function(fn)
+    if not (supports_direct) then
+      return fn
+    end
+    local env = getfenv(fn)
+    if direct_envs[env] then
+      return fn
+    end
+    local direct_env = by_env[env]
+    if not (direct_env) then
+      direct_env = setmetatable({ }, {
+        __index = env,
+        __newindex = env
+      })
+      by_env[env] = direct_env
+      direct_envs[direct_env] = true
+    end
+    return setfenv(fn, direct_env)
+  end
+end
 local Buffer
 do
   local _class_0
@@ -424,6 +453,9 @@ do
       local env = getfenv(fn)
       if env == self.scope then
         return fn()
+      end
+      if direct_envs[env] then
+        return fn(...)
       end
       local before = self.old_env
       self.old_env = env or before
@@ -709,6 +741,8 @@ do
             local wrapped
             if Widget.__base[key] and key ~= "content" then
               wrapped = value
+            elseif supports_direct and direct_envs[getfenv(value)] then
+              wrapped = value
             else
               wrapped = function(...)
                 return self._buffer:call(value, ...)
@@ -879,5 +913,6 @@ return {
   classnames = classnames,
   element = element,
   is_mixins_class = is_mixins_class,
+  direct = direct,
   CONTENT_FOR_PREFIX = CONTENT_FOR_PREFIX
 }

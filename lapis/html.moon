@@ -171,6 +171,31 @@ element = (buffer, name, attrs, ...) ->
 
   return -- return nothing
 
+-- A direct function doesn't use any name that the scope of a buffer provides,
+-- so it's called as it is instead of as a copy that has the scope for an
+-- environment. It's marked by its environment, which the functions created
+-- inside of it share. Function environments are only in Lua 5.1, the function
+-- is left as it is on later versions.
+direct_envs = setmetatable {}, __mode: "k"
+supports_direct = _G.setfenv != nil
+
+direct = do
+  -- the direct environment refers to the one it's for, so it's held weakly
+  by_env = setmetatable {}, __mode: "kv"
+  (fn) ->
+    return fn unless supports_direct
+
+    env = getfenv fn
+    return fn if direct_envs[env]
+
+    direct_env = by_env[env]
+    unless direct_env
+      direct_env = setmetatable {}, __index: env, __newindex: env
+      by_env[env] = direct_env
+      direct_envs[direct_env] = true
+
+    setfenv fn, direct_env
+
 class Buffer
   builders: {
     html_5: (...) ->
@@ -245,6 +270,9 @@ class Buffer
     env = getfenv fn
     if env == @scope
       return fn!
+
+    if direct_envs[env]
+      return fn ...
 
     before = @old_env
 
@@ -548,6 +576,8 @@ class Widget
         if type(value) == "function"
           wrapped = if Widget.__base[key] and key != "content"
             value
+          elseif supports_direct and direct_envs[getfenv value]
+            value
           else
             (...) -> @_buffer\call value, ...
 
@@ -573,5 +603,5 @@ class Widget
     @_buffer = old_buffer
     return -- return nothing
 
-{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :CONTENT_FOR_PREFIX }
+{ :Widget, :Buffer, :html_writer, :render_html, :escape, :unescape, :classnames, :element, :is_mixins_class, :direct, :CONTENT_FOR_PREFIX }
 

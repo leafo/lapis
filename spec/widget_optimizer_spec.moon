@@ -931,3 +931,32 @@ class Test extends Widget
     tree = assert parse.string "class Thing\n  content: =>\n    div 'x'"
     _, count = optimize tree
     assert.same 0, count
+
+  it "calls a direct function as it is", ->
+    import Widget, direct from require "lapis.html"
+    local in_content, in_helper, nested, in_nested
+
+    class Test extends Widget
+      content: direct =>
+        in_content = debug.getinfo(1, "f").func
+        @_buffer\write "a"
+        @helper "b"
+        nested = ->
+          in_nested = debug.getinfo(1, "f").func
+          @_buffer\write "c"
+        @_buffer\write nested
+        @plain!
+
+      helper: direct (v) =>
+        in_helper = debug.getinfo(1, "f").func
+        @_buffer\write tostring v
+
+      plain: => span "d"
+
+    assert.same "abc<span>d</span>", Test!\render_to_string!
+
+    -- there are no function environments after Lua 5.1
+    if _G.setfenv
+      assert.equal Test.__base.content, in_content
+      assert.equal Test.__base.helper, in_helper
+      assert.equal nested, in_nested
