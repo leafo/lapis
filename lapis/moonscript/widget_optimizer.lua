@@ -1963,7 +1963,7 @@ direct_methods = function(tree, used_names, opts)
     local _continue_0 = false
     repeat
       local stm = tree[_index_0]
-      if not (is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]) then
+      if not (is_node(stm, "class")) then
         _continue_0 = true
         break
       end
@@ -2092,7 +2092,7 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
   local lowering = Lowering(names, skip, used_names, allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
-    if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1] then
+    if is_node(stm, "class") then
       lowering:class_body(stm[4])
     end
   end

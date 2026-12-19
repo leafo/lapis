@@ -27,9 +27,11 @@
 -- as it is, where it calls any other method as a copy that has the scope of
 -- the buffer for an environment.
 --
--- Only statements inside instance methods of classes that have a parent are
+-- Only statements inside instance methods of the classes in a file are
 -- rewritten, along with the control flow and tag blocks nested in them.
--- Anything that isn't understood is left for the regular builder.
+-- Anything that isn't understood is left for the regular builder. Every
+-- class is taken to be a widget, or to have methods that are included into
+-- widgets, so the transform is only for files of those.
 --
 -- Differences from the regular builder:
 --
@@ -1196,7 +1198,7 @@ direct_methods = (tree, used_names, opts) ->
 
   count = 0
   for stm in *tree
-    continue unless is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
+    continue unless is_node stm, "class"
     continue unless type(stm[4]) == "table"
 
     for item in *stm[4]
@@ -1241,7 +1243,7 @@ lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
   lowering = Lowering names, skip, used_names, allow_inline, allow_guards
 
   for stm in *tree
-    if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
+    if is_node stm, "class"
       lowering\class_body stm[4]
 
   direct_count = direct_methods tree, used_names, opts

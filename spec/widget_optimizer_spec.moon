@@ -938,11 +938,38 @@ class Test extends Widget
     props = items: {{c: "c", name: "n"}}
     assert.same plain(props)\render_to_string!, optimized(props)\render_to_string!
 
-  it "ignores classes without a parent", ->
+  it "lowers the methods of a class that is included into a widget", ->
+    import Widget from require "lapis.html"
     optimize = require "lapis.moonscript.widget_optimizer"
-    tree = assert parse.string "class Thing\n  content: =>\n    div 'x'"
-    _, count = optimize tree
-    assert.same 0, count
+    code = [[
+class Helpers
+  row: (v) =>
+    li class: "row", v
+    @plain v
+  plain: (v) => "plain:#{v}"
+]]
+    load_helpers = (transform) ->
+      tree = assert parse.string code
+      local count, direct
+      if transform
+        tree, count, _, _, direct = transform tree
+      lua_code = assert compile.tree tree
+      assert(loadstring lua_code)!, count, direct
+
+    render = (helpers) ->
+      class Test extends Widget
+        @include helpers
+        content: => @row "x"
+      Test!\render_to_string!
+
+    helpers, count, direct = load_helpers optimize
+    assert.same 1, count
+    assert.same 2, direct
+    assert.same [[<li class="row">x</li>]], render helpers
+    assert.same render(load_helpers!), render helpers
+
+    -- a method that writes nothing is still called with any self
+    assert.same "plain:y", helpers.plain nil, "y"
 
   it "calls a direct function as it is", ->
     import Widget, direct from require "lapis.html"
