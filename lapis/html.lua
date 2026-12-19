@@ -334,6 +334,11 @@ do
     return setfenv(fn, direct_env)
   end
 end
+local RESERVED_NAMES = {
+  ngx = true,
+  jit = true,
+  bit = true
+}
 local Buffer
 do
   local _class_0
@@ -413,6 +418,9 @@ do
             local default = self.old_env[name]
             if not (default == nil) then
               return default
+            end
+            if RESERVED_NAMES[name] then
+              return nil
             end
           end
           if not (handler) then

@@ -22,6 +22,11 @@
 -- `@_buffer\render_widget Thing!`. The name isn't looked up in the scope of
 -- the buffer.
 --
+-- A method that is left reading no global other than the ones Lua provides
+-- is wrapped with `direct` from lapis.html. The buffer calls a direct method
+-- as it is, where it calls any other method as a copy that has the scope of
+-- the buffer for an environment.
+--
 -- Only statements inside instance methods of classes that have a parent are
 -- rewritten, along with the control flow and tag blocks nested in them.
 -- Anything that isn't understood is left for the regular builder.
@@ -95,12 +100,28 @@ MAX_FUNCTION_NODES = 7500
 -- many of them
 MAX_FUNCTION_GUARDS = 300
 
--- when origin is passed, each copied name is stored in it with the name it
--- is a copy of
+-- these are parsed as names
+KEYWORD_VALUES = { true: true, false: true, nil: true }
+
+-- a method that reads no other global is called without the scope of the
+-- buffer for an environment. These are the globals of Lua 5.1, and the names
+-- that the scope of a buffer reserves for globals that may be missing
+KNOWN_GLOBALS = {name, true for name in *{
+  "_G", "_VERSION", "assert", "collectgarbage", "coroutine", "debug", "error"
+  "getmetatable", "io", "ipairs", "math", "next", "os", "package", "pairs"
+  "pcall", "print", "rawequal", "rawget", "rawset", "require", "select"
+  "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack"
+  "xpcall"
+
+  "ngx", "jit", "bit"
+}}
+
+-- when origin is passed, each copied name and function is stored in it with
+-- the node it is a copy of
 copy_tree = (node, origin) ->
   return node unless type(node) == "table"
   out = setmetatable {k, copy_tree(v, origin) for k, v in pairs node}, getmetatable node
-  if origin and node[1] == "ref"
+  if origin and (node[1] == "ref" or node[1] == "fndef")
     origin[out] = node
   out
 
@@ -283,17 +304,19 @@ estimate_locals = do
 is_node = (node, kind) ->
   type(node) == "table" and node[1] == kind
 
--- Finds if each name in the tree is a local or a global where it's read, by
--- compiling a copy of the tree with a scope that looks every name up as it's
--- compiled. Returns a table from the ref nodes of the tree to "local" or
--- "global". A ref that's missing from it was never compiled as a name.
--- Nothing is returned for a tree with an export statement, the names it
--- declares are globals.
-resolve_names = (tree) ->
+-- Compiles a copy of the tree with a scope that looks every name up as it's
+-- compiled. The callback gets the ref node from the tree, true if it's a
+-- local where it's read, and the function nodes from the tree that it's
+-- inside of. A ref that the callback doesn't get was never compiled as a
+-- name. Returns false for a tree that doesn't compile or that has an export
+-- statement, the names it declares are globals.
+scan_names = (tree, callback) ->
   origin = {}
   probe = copy_tree tree, origin
-  names = {}
   exports = false
+  functions = {}
+  -- for a scope, the names that it has declared that can't be read yet
+  undeclared = {}
 
   class NameBlock extends compile.RootBlock
     new: (...) =>
@@ -306,17 +329,21 @@ resolve_names = (tree) ->
             scope = block
             found = false
             while scope
-              if scope._names[name] != nil
+              hidden = undeclared[scope]
+              if scope._names[name] != nil and not (hidden and hidden[name])
                 found = true
                 break
               scope = scope.parent
 
-            if found
-              names[ref] = "local"
-            elseif names[ref] == nil
-              names[ref] = "global"
+            callback ref, found, functions
 
           compilers.ref block, node
+
+        fndef: (block, node, ...) ->
+          table.insert functions, origin[node] or false
+          out = compilers.fndef block, node, ...
+          table.remove functions
+          out
       }, __index: compilers
 
       statements = @statement_compilers
@@ -324,6 +351,39 @@ resolve_names = (tree) ->
         export: (...) ->
           exports = true
           statements.export ...
+
+        -- `a = a` compiles to `local a = a` when every name is new and no
+        -- value is a function, the values are evaluated before the names
+        -- are in scope
+        assign: (block, node, ...) ->
+          names, values = node[2], node[3]
+          fresh = {}
+          for name in *names
+            real_name = if type(name) == "string"
+              name
+            elseif is_node name, "ref"
+              name[2]
+
+            if real_name
+              if block\has_name real_name, true
+                fresh = nil
+                break
+              fresh[real_name] = true
+            elseif not is_node name, "temp_name"
+              fresh = nil
+              break
+
+          if fresh
+            for value in *values
+              if is_node value, "fndef"
+                fresh = nil
+                break
+
+          before = undeclared[block]
+          undeclared[block] = fresh if fresh
+          out = statements.assign block, node, ...
+          undeclared[block] = before
+          out
       }, __index: statements
 
     block: (...) =>
@@ -333,8 +393,31 @@ resolve_names = (tree) ->
         .statement_compilers = @statement_compilers
 
   ok, code = pcall compile.tree, probe, scope: NameBlock
-  return nil unless ok and code and not exports
-  names
+  ok and code and not exports
+
+-- a table from the ref nodes of the tree to "local" or "global"
+resolve_names = (tree) ->
+  names = {}
+  ok = scan_names tree, (ref, is_local) ->
+    if is_local
+      names[ref] = "local"
+    elseif names[ref] == nil
+      names[ref] = "global"
+
+  ok and names
+
+-- a table from the function nodes of the tree to the globals that are read
+-- inside of each one
+global_reads = (tree) ->
+  reads = {}
+  ok = scan_names tree, (ref, is_local, functions) ->
+    return if is_local or ref[2] == "super" or KEYWORD_VALUES[ref[2]]
+    for fn in *functions
+      if fn
+        reads[fn] or= {}
+        reads[fn][ref[2]] = true
+
+  ok and reads
 
 -- every name referenced anywhere in the tree, temporaries must avoid these
 collect_used_names = do
@@ -452,9 +535,6 @@ is_multi = (node) ->
       is_node node[#node], "call"
     else
       true
-
--- these are parsed as names
-KEYWORD_VALUES = { true: true, false: true, nil: true }
 
 is_block = (node) ->
   is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
@@ -1100,22 +1180,76 @@ class Lowering
         @function_body value
         @builder_calls value
 
+-- wraps the methods that read no global other than the known ones with the
+-- direct function of lapis.html, returns how many
+direct_methods = (tree, used_names, opts) ->
+  reads = global_reads tree
+  return 0 unless reads
+
+  known = KNOWN_GLOBALS
+  if opts and opts.globals
+    known = setmetatable {name, true for name in *opts.globals}, __index: KNOWN_GLOBALS
+
+  direct_name = "_wo_direct"
+  while used_names[direct_name]
+    direct_name ..= "_"
+
+  count = 0
+  for stm in *tree
+    continue unless is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
+    continue unless type(stm[4]) == "table"
+
+    for item in *stm[4]
+      continue unless is_node item, "props"
+      for i=2,#item
+        pair = item[i]
+        continue unless type(pair) == "table"
+        key, value = pair[1], pair[2]
+        -- the constructor has to stay a function for the class
+        continue unless is_node(key, "key_literal") and key[2] != "new"
+        continue unless is_node(value, "fndef") and value[4] == "fat"
+
+        globals = reads[value] or {}
+        qualifies = true
+        for name in pairs globals
+          unless known[name]
+            qualifies = false
+            break
+
+        continue unless qualifies
+        pos = value[-1]
+        pair[2] = {"chain", {"ref", direct_name, [-1]: pos}, {"call", {value}}, [-1]: pos}
+        count += 1
+
+  if count > 0
+    table.insert tree, 1, {
+      "assign"
+      {{"ref", direct_name}}
+      {{"chain", {"ref", "require"}, {"call", {string_node "lapis.html", 0}}, {"dot", "direct"}, [-1]: 0}}
+      [-1]: 0
+    }
+
+  count
+
 lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
   skip = {}
   if opts and opts.skip
     for name in *opts.skip
       skip[name] = true
 
-  lowering = Lowering names, skip, collect_used_names(tree), allow_inline, allow_guards
+  used_names = collect_used_names tree
+  lowering = Lowering names, skip, used_names, allow_inline, allow_guards
 
   for stm in *tree
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
       lowering\class_body stm[4]
 
+  direct_count = direct_methods tree, used_names, opts
+
   if lowering.uses_type
     table.insert tree, 1, {"assign", {{"ref", lowering.type_name}}, {{"ref", "type"}}, [-1]: 0}
 
-  tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count
+  tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count, direct_count
 
 -- compiles the tree to check that Lua accepts the result, a function can go
 -- over one of Lua's limits when code is added to it
@@ -1130,7 +1264,7 @@ loads = (tree) ->
 -- and if that doesn't load it's returned as it was
 optimize = (tree, opts) ->
   names = resolve_names tree
-  return tree, 0, 0, 0 unless names
+  return tree, 0, 0, 0, 0 unless names
 
   if opts and opts.verify == false
     return lower_tree tree, names, opts, true, true
@@ -1138,14 +1272,16 @@ optimize = (tree, opts) ->
   for {allow_inline, allow_guards} in *{{true, true}, {false, true}, {false, false}}
     origin = {}
     copy = copy_tree tree, origin
-    out, lowered, inlined, rewritten = lower_tree copy, {ref, names[source] for ref, source in pairs origin}, opts, allow_inline, allow_guards
-    return tree, 0, 0, 0 if lowered == 0 and rewritten == 0
-    return out, lowered, inlined, rewritten if loads out
+    out, lowered, inlined, rewritten, direct = lower_tree copy, {ref, names[source] for ref, source in pairs origin}, opts, allow_inline, allow_guards
+    return tree, 0, 0, 0, 0 if lowered == 0 and rewritten == 0 and direct == 0
+    return out, lowered, inlined, rewritten, direct if loads out
 
-  tree, 0, 0, 0
+  tree, 0, 0, 0, 0
 
 -- the module is the transform. `configure` returns a transform with options:
 --   skip: names that are never lowered
+--   globals: names of globals that a method can read and still be called
+--     without the scope of the buffer
 --   verify: set to false to skip checking that the result loads
 setmetatable {
   configure: (opts) ->

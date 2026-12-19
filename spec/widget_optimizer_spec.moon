@@ -540,6 +540,18 @@ describe "lapis.moonscript.widget_optimizer", ->
     assert.same [[<img src="a.png"/>xinner<span>after</span><p>before</p>local]], plain!\render_to_string!
     assert.same plain!\render_to_string!, optimized!\render_to_string!
 
+    -- the value of a new local is read before the local is in scope, unless
+    -- it's a function
+    body = [[
+  content: =>
+    text = text
+    text "hello"
+    span = (n) -> n > 0 and span(n - 1) or "done"
+    text span 2
+]]
+    assert.same "hellodone", load_widget(body)!\render_to_string!
+    assert.same "hellodone", load_widget(body, true)!\render_to_string!
+
     -- a name declared with export is a global, the file is left as it is
     exported, count = load_widget "  content: =>\n    export thing = \"x\"\n    div thing\n", true
     assert.same 0, count
@@ -960,3 +972,62 @@ class Test extends Widget
       assert.equal Test.__base.content, in_content
       assert.equal Test.__base.helper, in_helper
       assert.equal nested, in_nested
+
+  it "makes the methods that need no scope direct", ->
+    code = [=[
+import Widget from require 'lapis.html'
+class Test extends Widget
+  new: (opts) => super opts
+  content: =>
+    @seen = debug.getinfo(1, "f").func == @@__base.content
+    div class: "a", -> text @name
+    @tagged "x"
+    @untagged!
+  tagged: (v) =>
+    li v, tostring 5
+    @inner!
+  untagged: =>
+    nobr "n"
+    @inner!
+  inner: => span "i"
+  configured: => text app_name
+]=]
+    optimize = require "lapis.moonscript.widget_optimizer"
+    load_code = (transform) ->
+      tree = assert parse.string code
+      local direct
+      if transform
+        tree, _, _, _, direct = transform tree
+      lua_code = assert compile.tree tree
+      assert(loadstring lua_code)!, direct
+
+    plain = load_code!
+    optimized, direct = load_code optimize
+
+    -- not the constructor, and not a method that reads an unknown global
+    assert.same 3, direct
+    assert.same 4, select 2, load_code optimize.configure globals: {"app_name"}
+
+    widget = optimized name: "N"
+    assert.same [[<div class="a">N</div><li>x5</li><span>i</span><nobr>n</nobr><span>i</span>]], widget\render_to_string!
+    assert.same plain(name: "N")\render_to_string!, widget\render_to_string!
+
+    -- there are no function environments after Lua 5.1
+    if _G.setfenv
+      assert.true widget.seen
+
+  it "doesn't make an element for a reserved global that is missing", ->
+    before = _G.ngx
+    _G.ngx = nil
+    finally -> _G.ngx = before
+
+    body = [[
+  content: =>
+    text type ngx
+    element "ngx", "x"
+]]
+    plain = load_widget body
+    optimized = load_widget body, true
+
+    assert.same "nil<ngx>x</ngx>", plain!\render_to_string!
+    assert.same "nil<ngx>x</ngx>", optimized!\render_to_string!

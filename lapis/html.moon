@@ -196,6 +196,11 @@ direct = do
 
     setfenv fn, direct_env
 
+-- globals that only some runtimes have. The scope of a buffer doesn't make
+-- an element for one that's missing, `element "ngx"` writes a tag with that
+-- name
+RESERVED_NAMES = { ngx: true, jit: true, bit: true }
+
 class Buffer
   builders: {
     html_5: (...) ->
@@ -239,6 +244,7 @@ class Buffer
         unless handler
           default = @old_env[name]
           return default unless default == nil
+          return nil if RESERVED_NAMES[name]
 
         unless handler
           builder = @builders[name]

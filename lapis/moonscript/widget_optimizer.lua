@@ -153,6 +153,55 @@ local MAX_FUNCTION_LOCALS = 150
 local MIN_INLINE_BUDGET = 40
 local MAX_FUNCTION_NODES = 7500
 local MAX_FUNCTION_GUARDS = 300
+local KEYWORD_VALUES = {
+  ["true"] = true,
+  ["false"] = true,
+  ["nil"] = true
+}
+local KNOWN_GLOBALS
+do
+  local _tbl_0 = { }
+  local _list_0 = {
+    "_G",
+    "_VERSION",
+    "assert",
+    "collectgarbage",
+    "coroutine",
+    "debug",
+    "error",
+    "getmetatable",
+    "io",
+    "ipairs",
+    "math",
+    "next",
+    "os",
+    "package",
+    "pairs",
+    "pcall",
+    "print",
+    "rawequal",
+    "rawget",
+    "rawset",
+    "require",
+    "select",
+    "setmetatable",
+    "string",
+    "table",
+    "tonumber",
+    "tostring",
+    "type",
+    "unpack",
+    "xpcall",
+    "ngx",
+    "jit",
+    "bit"
+  }
+  for _index_0 = 1, #_list_0 do
+    local name = _list_0[_index_0]
+    _tbl_0[name] = true
+  end
+  KNOWN_GLOBALS = _tbl_0
+end
 local copy_tree
 copy_tree = function(node, origin)
   if not (type(node) == "table") then
@@ -165,7 +214,7 @@ copy_tree = function(node, origin)
     end
     return _tbl_0
   end)(), getmetatable(node))
-  if origin and node[1] == "ref" then
+  if origin and (node[1] == "ref" or node[1] == "fndef") then
     origin[out] = node
   end
   return out
@@ -419,12 +468,13 @@ local is_node
 is_node = function(node, kind)
   return type(node) == "table" and node[1] == kind
 end
-local resolve_names
-resolve_names = function(tree)
+local scan_names
+scan_names = function(tree, callback)
   local origin = { }
   local probe = copy_tree(tree, origin)
-  local names = { }
   local exports = false
+  local functions = { }
+  local undeclared = { }
   local NameBlock
   do
     local _class_0
@@ -455,20 +505,23 @@ resolve_names = function(tree)
                 local scope = block
                 local found = false
                 while scope do
-                  if scope._names[name] ~= nil then
+                  local hidden = undeclared[scope]
+                  if scope._names[name] ~= nil and not (hidden and hidden[name]) then
                     found = true
                     break
                   end
                   scope = scope.parent
                 end
-                if found then
-                  names[ref] = "local"
-                elseif names[ref] == nil then
-                  names[ref] = "global"
-                end
+                callback(ref, found, functions)
               end
             end
             return compilers.ref(block, node)
+          end,
+          fndef = function(block, node, ...)
+            table.insert(functions, origin[node] or false)
+            local out = compilers.fndef(block, node, ...)
+            table.remove(functions)
+            return out
           end
         }, {
           __index = compilers
@@ -478,6 +531,45 @@ resolve_names = function(tree)
           export = function(...)
             exports = true
             return statements.export(...)
+          end,
+          assign = function(block, node, ...)
+            local names, values = node[2], node[3]
+            local fresh = { }
+            for _index_0 = 1, #names do
+              local name = names[_index_0]
+              local real_name
+              if type(name) == "string" then
+                real_name = name
+              elseif is_node(name, "ref") then
+                real_name = name[2]
+              end
+              if real_name then
+                if block:has_name(real_name, true) then
+                  fresh = nil
+                  break
+                end
+                fresh[real_name] = true
+              elseif not is_node(name, "temp_name") then
+                fresh = nil
+                break
+              end
+            end
+            if fresh then
+              for _index_0 = 1, #values do
+                local value = values[_index_0]
+                if is_node(value, "fndef") then
+                  fresh = nil
+                  break
+                end
+              end
+            end
+            local before = undeclared[block]
+            if fresh then
+              undeclared[block] = fresh
+            end
+            local out = statements.assign(block, node, ...)
+            undeclared[block] = before
+            return out
           end
         }, {
           __index = statements
@@ -513,10 +605,37 @@ resolve_names = function(tree)
   local ok, code = pcall(compile.tree, probe, {
     scope = NameBlock
   })
-  if not (ok and code and not exports) then
-    return nil
-  end
-  return names
+  return ok and code and not exports
+end
+local resolve_names
+resolve_names = function(tree)
+  local names = { }
+  local ok = scan_names(tree, function(ref, is_local)
+    if is_local then
+      names[ref] = "local"
+    elseif names[ref] == nil then
+      names[ref] = "global"
+    end
+  end)
+  return ok and names
+end
+local global_reads
+global_reads = function(tree)
+  local reads = { }
+  local ok = scan_names(tree, function(ref, is_local, functions)
+    if is_local or ref[2] == "super" or KEYWORD_VALUES[ref[2]] then
+      return 
+    end
+    for _index_0 = 1, #functions do
+      local fn = functions[_index_0]
+      if fn then
+        local _update_0 = fn
+        reads[_update_0] = reads[_update_0] or { }
+        reads[fn][ref[2]] = true
+      end
+    end
+  end)
+  return ok and reads
 end
 local collect_used_names
 do
@@ -684,11 +803,6 @@ is_multi = function(node)
     return true
   end
 end
-local KEYWORD_VALUES = {
-  ["true"] = true,
-  ["false"] = true,
-  ["nil"] = true
-}
 local is_block
 is_block = function(node)
   return is_node(node, "fndef") and node[4] == "slim" and #node[2] == 0
@@ -1820,6 +1934,150 @@ do
   _base_0.__class = _class_0
   Lowering = _class_0
 end
+local direct_methods
+direct_methods = function(tree, used_names, opts)
+  local reads = global_reads(tree)
+  if not (reads) then
+    return 0
+  end
+  local known = KNOWN_GLOBALS
+  if opts and opts.globals then
+    known = setmetatable((function()
+      local _tbl_0 = { }
+      local _list_0 = opts.globals
+      for _index_0 = 1, #_list_0 do
+        local name = _list_0[_index_0]
+        _tbl_0[name] = true
+      end
+      return _tbl_0
+    end)(), {
+      __index = KNOWN_GLOBALS
+    })
+  end
+  local direct_name = "_wo_direct"
+  while used_names[direct_name] do
+    direct_name = direct_name .. "_"
+  end
+  local count = 0
+  for _index_0 = 1, #tree do
+    local _continue_0 = false
+    repeat
+      local stm = tree[_index_0]
+      if not (is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]) then
+        _continue_0 = true
+        break
+      end
+      if not (type(stm[4]) == "table") then
+        _continue_0 = true
+        break
+      end
+      local _list_0 = stm[4]
+      for _index_1 = 1, #_list_0 do
+        local _continue_1 = false
+        repeat
+          local item = _list_0[_index_1]
+          if not (is_node(item, "props")) then
+            _continue_1 = true
+            break
+          end
+          for i = 2, #item do
+            local _continue_2 = false
+            repeat
+              local pair = item[i]
+              if not (type(pair) == "table") then
+                _continue_2 = true
+                break
+              end
+              local key, value = pair[1], pair[2]
+              if not (is_node(key, "key_literal") and key[2] ~= "new") then
+                _continue_2 = true
+                break
+              end
+              if not (is_node(value, "fndef") and value[4] == "fat") then
+                _continue_2 = true
+                break
+              end
+              local globals = reads[value] or { }
+              local qualifies = true
+              for name in pairs(globals) do
+                if not (known[name]) then
+                  qualifies = false
+                  break
+                end
+              end
+              if not (qualifies) then
+                _continue_2 = true
+                break
+              end
+              local pos = value[-1]
+              pair[2] = {
+                "chain",
+                {
+                  "ref",
+                  direct_name,
+                  [-1] = pos
+                },
+                {
+                  "call",
+                  {
+                    value
+                  }
+                },
+                [-1] = pos
+              }
+              count = count + 1
+              _continue_2 = true
+            until true
+            if not _continue_2 then
+              break
+            end
+          end
+          _continue_1 = true
+        until true
+        if not _continue_1 then
+          break
+        end
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  if count > 0 then
+    table.insert(tree, 1, {
+      "assign",
+      {
+        {
+          "ref",
+          direct_name
+        }
+      },
+      {
+        {
+          "chain",
+          {
+            "ref",
+            "require"
+          },
+          {
+            "call",
+            {
+              string_node("lapis.html", 0)
+            }
+          },
+          {
+            "dot",
+            "direct"
+          },
+          [-1] = 0
+        }
+      },
+      [-1] = 0
+    })
+  end
+  return count
+end
 local lower_tree
 lower_tree = function(tree, names, opts, allow_inline, allow_guards)
   local skip = { }
@@ -1830,13 +2088,15 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
       skip[name] = true
     end
   end
-  local lowering = Lowering(names, skip, collect_used_names(tree), allow_inline, allow_guards)
+  local used_names = collect_used_names(tree)
+  local lowering = Lowering(names, skip, used_names, allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1] then
       lowering:class_body(stm[4])
     end
   end
+  local direct_count = direct_methods(tree, used_names, opts)
   if lowering.uses_type then
     table.insert(tree, 1, {
       "assign",
@@ -1855,7 +2115,7 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
       [-1] = 0
     })
   end
-  return tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count
+  return tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count, direct_count
 end
 local loads
 loads = function(tree)
@@ -1869,7 +2129,7 @@ local optimize
 optimize = function(tree, opts)
   local names = resolve_names(tree)
   if not (names) then
-    return tree, 0, 0, 0
+    return tree, 0, 0, 0, 0
   end
   if opts and opts.verify == false then
     return lower_tree(tree, names, opts, true, true)
@@ -1894,21 +2154,21 @@ optimize = function(tree, opts)
     allow_inline, allow_guards = _des_0[1], _des_0[2]
     local origin = { }
     local copy = copy_tree(tree, origin)
-    local out, lowered, inlined, rewritten = lower_tree(copy, (function()
+    local out, lowered, inlined, rewritten, direct = lower_tree(copy, (function()
       local _tbl_0 = { }
       for ref, source in pairs(origin) do
         _tbl_0[ref] = names[source]
       end
       return _tbl_0
     end)(), opts, allow_inline, allow_guards)
-    if lowered == 0 and rewritten == 0 then
-      return tree, 0, 0, 0
+    if lowered == 0 and rewritten == 0 and direct == 0 then
+      return tree, 0, 0, 0, 0
     end
     if loads(out) then
-      return out, lowered, inlined, rewritten
+      return out, lowered, inlined, rewritten, direct
     end
   end
-  return tree, 0, 0, 0
+  return tree, 0, 0, 0, 0
 end
 return setmetatable({
   configure = function(opts)
