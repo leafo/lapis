@@ -426,7 +426,7 @@ do
         return fn()
       end
       local before = self.old_env
-      self.old_env = env
+      self.old_env = env or before
       local clone = locked_fn(fn)
       setfenv(clone, self.scope)
       local out = {

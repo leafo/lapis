@@ -708,9 +708,14 @@ class Other extends Widget
       "class Test extends Widget\n  content: =>\n    text #{table.concat names, ", "}\n" ..
       "    div class: 'a', 'static'\n    td @v\n"
 
+    -- Lua 5.1 and LuaJIT allow 60 upvalues, some builds allow more
+    load_upvalues = (n) ->
+      vars = ["v#{i}" for i=1,n]
+      loadstring "local #{table.concat vars, ", "}\nreturn function() return #{table.concat vars, ", "} end"
+
     optimize = require "lapis.moonscript.widget_optimizer"
     tree, count = optimize assert parse.string code
-    assert.same 2, count
+    assert.same load_upvalues(61) and 3 or 2, count
     assert loadstring (compile.tree tree)
 
   it "leaves very large functions alone", ->

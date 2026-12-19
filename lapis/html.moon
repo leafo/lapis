@@ -248,7 +248,8 @@ class Buffer
 
     before = @old_env
 
-    @old_env = env
+    -- a function that uses no globals has no environment after Lua 5.1
+    @old_env = env or before
     clone = locked_fn fn
     setfenv clone, @scope
     out = {clone ...}
