@@ -548,10 +548,9 @@ class Lowering
     first_attr = nil
     for i, slot in ipairs slots
       node = slot[1][slot[2]]
-      -- a name that isn't bound in the file is a global, and reading one
-      -- can run a metamethod
-      is_global = is_node(node, "ref") and not @bound_names[node[2]] and not KEYWORD_VALUES[node[2]]
-      if is_global or not is_pure node
+      -- any name may be a global, and reading one can run a metamethod
+      is_name = is_node(node, "ref") and not KEYWORD_VALUES[node[2]]
+      if is_name or not is_pure node
         last_call = i
 
       if slot[1][1] == "attr"

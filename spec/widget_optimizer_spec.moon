@@ -672,6 +672,8 @@ class Other extends Widget
     td "length: ", buffer_length
     @local_value = "y"
     span class: "z", @local_value, buffer_length
+
+  helper: (buffer_length) => buffer_length
 ]=]
 
     render = (optimized) ->

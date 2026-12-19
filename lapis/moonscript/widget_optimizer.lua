@@ -769,8 +769,8 @@ do
       local first_attr = nil
       for i, slot in ipairs(slots) do
         local node = slot[1][slot[2]]
-        local is_global = is_node(node, "ref") and not self.bound_names[node[2]] and not KEYWORD_VALUES[node[2]]
-        if is_global or not is_pure(node) then
+        local is_name = is_node(node, "ref") and not KEYWORD_VALUES[node[2]]
+        if is_name or not is_pure(node) then
           last_call = i
         end
         if slot[1][1] == "attr" then
