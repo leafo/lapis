@@ -579,7 +579,7 @@ do
   _class_0 = setmetatable({
     __init = function(self, buffer)
       self.buffer = buffer
-      self.old_env = { }
+      self.old_env = _G
       self.i = #self.buffer
       return self:make_scope()
     end,

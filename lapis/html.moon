@@ -212,7 +212,7 @@ class Buffer
   }
 
   new: (@buffer) =>
-    @old_env = {}
+    @old_env = _G
     @i = #@buffer
     @make_scope!
 

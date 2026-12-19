@@ -985,6 +985,7 @@ class Helpers
           @_buffer\write "c"
         @_buffer\write nested
         @plain!
+        @_buffer\write @later "e"
 
       helper: _mark_direct (v) =>
         in_helper = debug.getinfo(1, "f").func
@@ -992,7 +993,9 @@ class Helpers
 
       plain: => span "d"
 
-    assert.same "abc<span>d</span>", Test!\render_to_string!
+      later: (v) => -> text tostring v
+
+    assert.same "abc<span>d</span>e", Test!\render_to_string!
 
     -- there are no function environments after Lua 5.1
     if _G.setfenv
