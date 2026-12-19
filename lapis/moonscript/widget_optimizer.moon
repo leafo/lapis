@@ -95,9 +95,14 @@ MAX_FUNCTION_NODES = 7500
 -- many of them
 MAX_FUNCTION_GUARDS = 300
 
-copy_tree = (node) ->
+-- when origin is passed, each copied name is stored in it with the name it
+-- is a copy of
+copy_tree = (node, origin) ->
   return node unless type(node) == "table"
-  setmetatable {k, copy_tree(v) for k, v in pairs node}, getmetatable node
+  out = setmetatable {k, copy_tree(v, origin) for k, v in pairs node}, getmetatable node
+  if origin and node[1] == "ref"
+    origin[out] = node
+  out
 
 local inlinable
 
@@ -278,77 +283,58 @@ estimate_locals = do
 is_node = (node, kind) ->
   type(node) == "table" and node[1] == kind
 
--- every name that is declared, assigned or imported anywhere in the tree. A
--- tag with one of these names is never lowered since it may be a local
-collect_bound_names = do
-  collect_refs = (node, names) ->
-    return unless type(node) == "table"
-    if node[1] == "ref" and type(node[2]) == "string"
-      names[node[2]] = true
-      return
+-- Finds if each name in the tree is a local or a global where it's read, by
+-- compiling a copy of the tree with a scope that looks every name up as it's
+-- compiled. Returns a table from the ref nodes of the tree to "local" or
+-- "global". A ref that's missing from it was never compiled as a name.
+-- Nothing is returned for a tree with an export statement, the names it
+-- declares are globals.
+resolve_names = (tree) ->
+  origin = {}
+  probe = copy_tree tree, origin
+  names = {}
+  exports = false
 
-    for k, v in pairs node
-      if type(k) == "number" and k > 0
-        collect_refs v, names
+  class NameBlock extends compile.RootBlock
+    new: (...) =>
+      super ...
+      compilers = @value_compilers
+      @value_compilers = setmetatable {
+        ref: (block, node) ->
+          if ref = origin[node]
+            name = node[2]
+            scope = block
+            found = false
+            while scope
+              if scope._names[name] != nil
+                found = true
+                break
+              scope = scope.parent
 
-  collect_name_list = (list, names) ->
-    return unless type(list) == "table"
-    for item in *list
-      if type(item) == "string"
-        names[item] = true
-      else
-        collect_refs item, names
-        if is_node(item, "colon") and type(item[2]) == "string"
-          names[item[2]] = true
+            if found
+              names[ref] = "local"
+            elseif names[ref] == nil
+              names[ref] = "global"
 
-  -- lists of names look like nodes when a name matches a node type, so the
-  -- shape of each node is checked before it's read
-  walk = (node, names) ->
-    return unless type(node) == "table"
+          compilers.ref block, node
+      }, __index: compilers
 
-    a, b, c = node[2], node[3], node[4]
+      statements = @statement_compilers
+      @statement_compilers = setmetatable {
+        export: (...) ->
+          exports = true
+          statements.export ...
+      }, __index: statements
 
-    switch node[1]
-      when "assign"
-        if type(a) == "table" and type(b) == "table"
-          for target in *a
-            collect_refs target, names
-      when "update"
-        if type(a) == "table" and type(b) == "string"
-          collect_refs a, names
-      when "import", "local", "export", "declare_with_shadows", "declare"
-        collect_name_list a, names
-      when "fndef"
-        if type(a) == "table" and (c == "slim" or c == "fat")
-          for arg in *a
-            continue unless type(arg) == "table"
-            name = arg[1]
-            -- `(@name) =>` and `(@@name) =>` also declare a local
-            if is_node(name, "self") or is_node(name, "self_class")
-              name = name[2]
+    block: (...) =>
+      with child = super ...
+        .block = @block
+        .value_compilers = @value_compilers
+        .statement_compilers = @statement_compilers
 
-            if type(name) == "string"
-              names[name] = true
-      when "for"
-        if type(a) == "string" and type(b) == "table"
-          names[a] = true
-      when "foreach"
-        if type(a) == "table" and type(b) == "table"
-          collect_name_list a, names
-      when "class"
-        if type(a) == "string"
-          names[a] = true
-        else
-          collect_refs a, names
-
-    for k, v in pairs node
-      if type(k) == "number" and k > 0
-        walk v, names
-
-  (tree) ->
-    names = {}
-    walk tree, names
-    names
+  ok, code = pcall compile.tree, probe, scope: NameBlock
+  return nil unless ok and code and not exports
+  names
 
 -- every name referenced anywhere in the tree, temporaries must avoid these
 collect_used_names = do
@@ -529,7 +515,7 @@ inlinable = do
 -- that order, an argument is stored in a temporary when evaluating it could
 -- run other code, or when a later argument could change what it evaluates to.
 class Lowering
-  new: (@bound_names, @used_names, @allow_inline=true, @allow_guards=true) =>
+  new: (@names, @skip, @used_names, @allow_inline=true, @allow_guards=true) =>
     @temp_count = 0
     @lowered_count = 0
     @temp_budget = 0
@@ -570,12 +556,16 @@ class Lowering
       name = "_wo_#{@temp_count}"
       return name unless @used_names[name]
 
+  -- only a name that is known to be a global is one that the builder provides
+  global_name: (ref) =>
+    @names[ref] == "global" and not @skip[ref[2]]
+
   tag_name: (node) =>
     return nil unless is_node(node, "chain") and #node == 3
     ref, call = node[2], node[3]
     return nil unless is_node(ref, "ref") and is_node(call, "call")
     name = ref[2]
-    return nil if @bound_names[name]
+    return nil unless @global_name ref
 
     if name == "element"
       -- `element "table", ...` is the same call as a tag with that name
@@ -594,9 +584,9 @@ class Lowering
     first_attr = nil
     for i, slot in ipairs slots
       node = slot[1][slot[2]]
-      -- any name may be a global, and reading one can run a metamethod
-      is_name = is_node(node, "ref") and not KEYWORD_VALUES[node[2]]
-      if is_name or not is_pure node
+      -- reading a global can run a metamethod
+      is_global = is_node(node, "ref") and @names[node] != "local" and not KEYWORD_VALUES[node[2]]
+      if is_global or not is_pure node
         last_call = i
 
       if slot[1][1] == "attr"
@@ -646,7 +636,7 @@ class Lowering
     out
 
   lower_call: (node) =>
-    name, args, by_name = @tag_name node
+    name, args = @tag_name node
     return nil unless name
 
     pos = node[-1]
@@ -771,7 +761,7 @@ class Lowering
       table.insert target, op
 
     if dynamic_first
-      table.insert ops, {"guard", name, content[2], target, content[4], by_name}
+      table.insert ops, {"guard", name, content[2], target, content[4]}
       @uses_type = true
 
     @lowered_count += 1
@@ -838,20 +828,15 @@ class Lowering
 
         table.insert out, switch op[1]
           when "guard"
-            {_, name, nodes, inner, extra, by_name} = op
+            {_, name, nodes, inner, extra} = op
 
             -- a table is a set of attributes, which the regular builder handles
             builder = if extra
               call "element_held", { string_node(name, pos), copy_tree(nodes[1]), copy_tree(extra) }
             else
               args = [copy_tree(node) for node in *nodes]
-              table.insert args, 1, string_node(name, pos) if by_name
-              {
-                "chain"
-                {"ref", by_name and "element" or name, [-1]: pos}
-                {"call", args}
-                [-1]: pos
-              }
+              table.insert args, 1, string_node(name, pos)
+              call "element", args
 
             is_table = {
               "exp"
@@ -1081,7 +1066,7 @@ class Lowering
       return unless is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table"
 
       name = ref[2]
-      return if @bound_names[name]
+      return unless @global_name ref
 
       method = BUFFER_METHODS[name]
       unless method
@@ -1115,14 +1100,13 @@ class Lowering
         @function_body value
         @builder_calls value
 
-lower_tree = (tree, opts, allow_inline, allow_guards) ->
-  bound_names = collect_bound_names tree
-
+lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
+  skip = {}
   if opts and opts.skip
     for name in *opts.skip
-      bound_names[name] = true
+      skip[name] = true
 
-  lowering = Lowering bound_names, collect_used_names(tree), allow_inline, allow_guards
+  lowering = Lowering names, skip, collect_used_names(tree), allow_inline, allow_guards
 
   for stm in *tree
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1]
@@ -1145,11 +1129,16 @@ loads = (tree) ->
 -- into their methods, then also without the type tests that use an upvalue,
 -- and if that doesn't load it's returned as it was
 optimize = (tree, opts) ->
+  names = resolve_names tree
+  return tree, 0, 0, 0 unless names
+
   if opts and opts.verify == false
-    return lower_tree tree, opts, true, true
+    return lower_tree tree, names, opts, true, true
 
   for {allow_inline, allow_guards} in *{{true, true}, {false, true}, {false, false}}
-    out, lowered, inlined, rewritten = lower_tree copy_tree(tree), opts, allow_inline, allow_guards
+    origin = {}
+    copy = copy_tree tree, origin
+    out, lowered, inlined, rewritten = lower_tree copy, {ref, names[source] for ref, source in pairs origin}, opts, allow_inline, allow_guards
     return tree, 0, 0, 0 if lowered == 0 and rewritten == 0
     return out, lowered, inlined, rewritten if loads out
 

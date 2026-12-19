@@ -518,6 +518,33 @@ describe "lapis.moonscript.widget_optimizer", ->
     assert.same "called:hiclass:there<p>end</p>", plain!\render_to_string!
     assert.same "called:hiclass:there<p>end</p>", optimized!\render_to_string!
 
+  it "lowers a tag that is only a local somewhere else", ->
+    body = [[
+  content: =>
+    img src: "a.png"
+    @helper "x"
+    do
+      span = "inner"
+      text span
+    span "after"
+    p "before"
+    p = "local"
+    text p
+
+  helper: (img) => text img
+]]
+    plain = load_widget body
+    optimized, count = load_widget body, true
+
+    assert.same 6, count
+    assert.same [[<img src="a.png"/>xinner<span>after</span><p>before</p>local]], plain!\render_to_string!
+    assert.same plain!\render_to_string!, optimized!\render_to_string!
+
+    -- a name declared with export is a global, the file is left as it is
+    exported, count = load_widget "  content: =>\n    export thing = \"x\"\n    div thing\n", true
+    assert.same 0, count
+    assert.same "<div>x</div>", exported!\render_to_string!
+
   it "doesn't lower names passed to skip", ->
     body = [[
   content: =>
@@ -801,6 +828,7 @@ class Test extends Widget
     nobr "unknown name"
     callback text
     @later = => div "another self"
+    td @value
 ]=]
     optimize = require "lapis.moonscript.widget_optimizer"
     tree, lowered, inlined, rewritten = optimize assert parse.string code
@@ -809,6 +837,10 @@ class Test extends Widget
     assert.same 6, rewritten
     for call in *{":render_widget(self.child)", ':render("some.module")', ':element("div", self.attrs', ':element("a", {', ":capture(function()", ":write(item.html)"}
       assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
+
+    -- the builder is called on the buffer when the value is a table
+    assert lua_code\find(':element("td", _wo_', 1, true), "missing element call for td in:\n#{lua_code}"
+    assert.falsy lua_code\find "td%("
 
     -- not a name the scope is known to provide, not a call, and a function
     -- with a self of its own

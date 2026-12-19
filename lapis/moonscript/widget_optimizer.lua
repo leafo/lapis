@@ -154,17 +154,21 @@ local MIN_INLINE_BUDGET = 40
 local MAX_FUNCTION_NODES = 7500
 local MAX_FUNCTION_GUARDS = 300
 local copy_tree
-copy_tree = function(node)
+copy_tree = function(node, origin)
   if not (type(node) == "table") then
     return node
   end
-  return setmetatable((function()
+  local out = setmetatable((function()
     local _tbl_0 = { }
     for k, v in pairs(node) do
-      _tbl_0[k] = copy_tree(v)
+      _tbl_0[k] = copy_tree(v, origin)
     end
     return _tbl_0
   end)(), getmetatable(node))
+  if origin and node[1] == "ref" then
+    origin[out] = node
+  end
+  return out
 end
 local inlinable
 local function_size
@@ -415,110 +419,104 @@ local is_node
 is_node = function(node, kind)
   return type(node) == "table" and node[1] == kind
 end
-local collect_bound_names
-do
-  local collect_refs
-  collect_refs = function(node, names)
-    if not (type(node) == "table") then
-      return 
-    end
-    if node[1] == "ref" and type(node[2]) == "string" then
-      names[node[2]] = true
-      return 
-    end
-    for k, v in pairs(node) do
-      if type(k) == "number" and k > 0 then
-        collect_refs(v, names)
-      end
-    end
-  end
-  local collect_name_list
-  collect_name_list = function(list, names)
-    if not (type(list) == "table") then
-      return 
-    end
-    for _index_0 = 1, #list do
-      local item = list[_index_0]
-      if type(item) == "string" then
-        names[item] = true
-      else
-        collect_refs(item, names)
-        if is_node(item, "colon") and type(item[2]) == "string" then
-          names[item[2]] = true
+local resolve_names
+resolve_names = function(tree)
+  local origin = { }
+  local probe = copy_tree(tree, origin)
+  local names = { }
+  local exports = false
+  local NameBlock
+  do
+    local _class_0
+    local _parent_0 = compile.RootBlock
+    local _base_0 = {
+      block = function(self, ...)
+        do
+          local child = _class_0.__parent.__base.block(self, ...)
+          child.block = self.block
+          child.value_compilers = self.value_compilers
+          child.statement_compilers = self.statement_compilers
+          return child
         end
       end
-    end
-  end
-  local walk
-  walk = function(node, names)
-    if not (type(node) == "table") then
-      return 
-    end
-    local a, b, c = node[2], node[3], node[4]
-    local _exp_0 = node[1]
-    if "assign" == _exp_0 then
-      if type(a) == "table" and type(b) == "table" then
-        for _index_0 = 1, #a do
-          local target = a[_index_0]
-          collect_refs(target, names)
-        end
-      end
-    elseif "update" == _exp_0 then
-      if type(a) == "table" and type(b) == "string" then
-        collect_refs(a, names)
-      end
-    elseif "import" == _exp_0 or "local" == _exp_0 or "export" == _exp_0 or "declare_with_shadows" == _exp_0 or "declare" == _exp_0 then
-      collect_name_list(a, names)
-    elseif "fndef" == _exp_0 then
-      if type(a) == "table" and (c == "slim" or c == "fat") then
-        for _index_0 = 1, #a do
-          local _continue_0 = false
-          repeat
-            local arg = a[_index_0]
-            if not (type(arg) == "table") then
-              _continue_0 = true
-              break
+    }
+    _base_0.__index = _base_0
+    setmetatable(_base_0, _parent_0.__base)
+    _class_0 = setmetatable({
+      __init = function(self, ...)
+        _class_0.__parent.__init(self, ...)
+        local compilers = self.value_compilers
+        self.value_compilers = setmetatable({
+          ref = function(block, node)
+            do
+              local ref = origin[node]
+              if ref then
+                local name = node[2]
+                local scope = block
+                local found = false
+                while scope do
+                  if scope._names[name] ~= nil then
+                    found = true
+                    break
+                  end
+                  scope = scope.parent
+                end
+                if found then
+                  names[ref] = "local"
+                elseif names[ref] == nil then
+                  names[ref] = "global"
+                end
+              end
             end
-            local name = arg[1]
-            if is_node(name, "self") or is_node(name, "self_class") then
-              name = name[2]
-            end
-            if type(name) == "string" then
-              names[name] = true
-            end
-            _continue_0 = true
-          until true
-          if not _continue_0 then
-            break
+            return compilers.ref(block, node)
           end
+        }, {
+          __index = compilers
+        })
+        local statements = self.statement_compilers
+        self.statement_compilers = setmetatable({
+          export = function(...)
+            exports = true
+            return statements.export(...)
+          end
+        }, {
+          __index = statements
+        })
+      end,
+      __base = _base_0,
+      __name = "NameBlock",
+      __parent = _parent_0
+    }, {
+      __index = function(cls, name)
+        local val = rawget(_base_0, name)
+        if val == nil then
+          local parent = rawget(cls, "__parent")
+          if parent then
+            return parent[name]
+          end
+        else
+          return val
         end
+      end,
+      __call = function(cls, ...)
+        local _self_0 = setmetatable({}, _base_0)
+        cls.__init(_self_0, ...)
+        return _self_0
       end
-    elseif "for" == _exp_0 then
-      if type(a) == "string" and type(b) == "table" then
-        names[a] = true
-      end
-    elseif "foreach" == _exp_0 then
-      if type(a) == "table" and type(b) == "table" then
-        collect_name_list(a, names)
-      end
-    elseif "class" == _exp_0 then
-      if type(a) == "string" then
-        names[a] = true
-      else
-        collect_refs(a, names)
-      end
+    })
+    _base_0.__class = _class_0
+    if _parent_0.__inherited then
+      _parent_0.__inherited(_parent_0, _class_0)
     end
-    for k, v in pairs(node) do
-      if type(k) == "number" and k > 0 then
-        walk(v, names)
-      end
-    end
+    NameBlock = _class_0
   end
-  collect_bound_names = function(tree)
-    local names = { }
-    walk(tree, names)
-    return names
+  local ok, code = pcall(compile.tree, probe, {
+    scope = NameBlock
+  })
+  if not (ok and code and not exports) then
+    return nil
   end
+  return names
 end
 local collect_used_names
 do
@@ -789,6 +787,9 @@ do
         end
       end
     end,
+    global_name = function(self, ref)
+      return self.names[ref] == "global" and not self.skip[ref[2]]
+    end,
     tag_name = function(self, node)
       if not (is_node(node, "chain") and #node == 3) then
         return nil
@@ -798,7 +799,7 @@ do
         return nil
       end
       local name = ref[2]
-      if self.bound_names[name] then
+      if not (self:global_name(ref)) then
         return nil
       end
       if name == "element" then
@@ -826,8 +827,8 @@ do
       local first_attr = nil
       for i, slot in ipairs(slots) do
         local node = slot[1][slot[2]]
-        local is_name = is_node(node, "ref") and not KEYWORD_VALUES[node[2]]
-        if is_name or not is_pure(node) then
+        local is_global = is_node(node, "ref") and self.names[node] ~= "local" and not KEYWORD_VALUES[node[2]]
+        if is_global or not is_pure(node) then
           last_call = i
         end
         if slot[1][1] == "attr" then
@@ -923,7 +924,7 @@ do
       return out
     end,
     lower_call = function(self, node)
-      local name, args, by_name = self:tag_name(node)
+      local name, args = self:tag_name(node)
       if not (name) then
         return nil
       end
@@ -1149,8 +1150,7 @@ do
           name,
           content[2],
           target,
-          content[4],
-          by_name
+          content[4]
         })
         self.uses_type = true
       end
@@ -1271,8 +1271,8 @@ do
             table.insert(out, (function()
               local _exp_0 = op[1]
               if "guard" == _exp_0 then
-                local _, name, nodes, inner, extra, by_name
-                _, name, nodes, inner, extra, by_name = op[1], op[2], op[3], op[4], op[5], op[6]
+                local _, name, nodes, inner, extra
+                _, name, nodes, inner, extra = op[1], op[2], op[3], op[4], op[5]
                 local builder
                 if extra then
                   builder = call("element_held", {
@@ -1292,22 +1292,8 @@ do
                     end
                     args = _accum_0
                   end
-                  if by_name then
-                    table.insert(args, 1, string_node(name, pos))
-                  end
-                  builder = {
-                    "chain",
-                    {
-                      "ref",
-                      by_name and "element" or name,
-                      [-1] = pos
-                    },
-                    {
-                      "call",
-                      args
-                    },
-                    [-1] = pos
-                  }
+                  table.insert(args, 1, string_node(name, pos))
+                  builder = call("element", args)
                 end
                 local is_table = {
                   "exp",
@@ -1709,7 +1695,7 @@ do
           return 
         end
         local name = ref[2]
-        if self.bound_names[name] then
+        if not (self:global_name(ref)) then
           return 
         end
         local method = BUFFER_METHODS[name]
@@ -1801,14 +1787,14 @@ do
   }
   _base_0.__index = _base_0
   _class_0 = setmetatable({
-    __init = function(self, bound_names, used_names, allow_inline, allow_guards)
+    __init = function(self, names, skip, used_names, allow_inline, allow_guards)
       if allow_inline == nil then
         allow_inline = true
       end
       if allow_guards == nil then
         allow_guards = true
       end
-      self.bound_names, self.used_names, self.allow_inline, self.allow_guards = bound_names, used_names, allow_inline, allow_guards
+      self.names, self.skip, self.used_names, self.allow_inline, self.allow_guards = names, skip, used_names, allow_inline, allow_guards
       self.temp_count = 0
       self.lowered_count = 0
       self.temp_budget = 0
@@ -1835,16 +1821,16 @@ do
   Lowering = _class_0
 end
 local lower_tree
-lower_tree = function(tree, opts, allow_inline, allow_guards)
-  local bound_names = collect_bound_names(tree)
+lower_tree = function(tree, names, opts, allow_inline, allow_guards)
+  local skip = { }
   if opts and opts.skip then
     local _list_0 = opts.skip
     for _index_0 = 1, #_list_0 do
       local name = _list_0[_index_0]
-      bound_names[name] = true
+      skip[name] = true
     end
   end
-  local lowering = Lowering(bound_names, collect_used_names(tree), allow_inline, allow_guards)
+  local lowering = Lowering(names, skip, collect_used_names(tree), allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") and type(stm[3]) == "table" and stm[3][1] then
@@ -1881,8 +1867,12 @@ loads = function(tree)
 end
 local optimize
 optimize = function(tree, opts)
+  local names = resolve_names(tree)
+  if not (names) then
+    return tree, 0, 0, 0
+  end
   if opts and opts.verify == false then
-    return lower_tree(tree, opts, true, true)
+    return lower_tree(tree, names, opts, true, true)
   end
   local _list_0 = {
     {
@@ -1902,7 +1892,15 @@ optimize = function(tree, opts)
     local _des_0 = _list_0[_index_0]
     local allow_inline, allow_guards
     allow_inline, allow_guards = _des_0[1], _des_0[2]
-    local out, lowered, inlined, rewritten = lower_tree(copy_tree(tree), opts, allow_inline, allow_guards)
+    local origin = { }
+    local copy = copy_tree(tree, origin)
+    local out, lowered, inlined, rewritten = lower_tree(copy, (function()
+      local _tbl_0 = { }
+      for ref, source in pairs(origin) do
+        _tbl_0[ref] = names[source]
+      end
+      return _tbl_0
+    end)(), opts, allow_inline, allow_guards)
     if lowered == 0 and rewritten == 0 then
       return tree, 0, 0, 0
     end
