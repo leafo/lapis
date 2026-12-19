@@ -17,6 +17,11 @@
 -- `div class: "a", -> span "b"` runs the body between the write of the open
 -- tag and the write of the close tag without creating a function.
 --
+-- A call that is left for the builder, like `widget Thing!` or a tag with a
+-- table of attributes that isn't a literal, is made on the buffer directly:
+-- `@_buffer\render_widget Thing!`. The name isn't looked up in the scope of
+-- the buffer.
+--
 -- Only statements inside instance methods of classes that have a parent are
 -- rewritten, along with the control flow and tag blocks nested in them.
 -- Anything that isn't understood is left for the regular builder.
@@ -401,6 +406,16 @@ string_node = (value, pos) ->
 
   {"string", '"', encoded, [-1]: pos}
 
+-- the method of the buffer behind each name that its scope provides
+BUFFER_METHODS = {
+  text: "write_escaped"
+  raw: "write"
+  widget: "render_widget"
+  render: "render"
+  capture: "capture"
+  element: "element"
+}
+
 -- statements that keep the names they declare to themselves. `for x in *y`
 -- and `switch` are left out, they are compiled with a local in front of them
 SCOPED_STATEMENTS = {name, true for name in *{
@@ -520,6 +535,7 @@ class Lowering
     @temp_budget = 0
     @inline = false
     @inlined_count = 0
+    @rewritten_count = 0
     @guard_budget = 0
 
     @type_name = "_wo_type"
@@ -1040,6 +1056,50 @@ class Lowering
 
     stm
 
+  -- calls that are left for the builder are made on the buffer, so the names
+  -- don't have to be found through the scope of the buffer. The buffer is
+  -- read once into a local that functions inside the method share, like they
+  -- share the scope
+  builder_calls: (fn) =>
+    local buffer
+
+    walk = (node) ->
+      return unless type(node) == "table"
+
+      switch node[1]
+        when "class"
+          return
+        when "fndef"
+          -- self is another object in there
+          return if node[4] == "fat"
+
+      for k, v in pairs node
+        walk v if type(k) == "number" and k > 0
+
+      return unless node[1] == "chain"
+      ref, call = node[2], node[3]
+      return unless is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table"
+
+      name = ref[2]
+      return if @bound_names[name]
+
+      method = BUFFER_METHODS[name]
+      unless method
+        return unless ELEMENT_TAGS[name]
+        method = "element"
+        table.insert call[2], 1, string_node(name, node[-1])
+
+      buffer or= @temp_name!
+      node[2] = {"ref", buffer, [-1]: node[-1]}
+      table.insert node, 3, {"colon", method}
+      @rewritten_count += 1
+
+    -- default arguments are evaluated before the local exists
+    walk fn[5]
+
+    if buffer and type(fn[5]) == "table"
+      table.insert fn[5], 1, {"assign", {{"ref", buffer, [-1]: fn[-1]}}, {{"self", "_buffer", [-1]: fn[-1]}}, [-1]: fn[-1]}
+
   class_body: (body) =>
     return unless type(body) == "table"
 
@@ -1053,6 +1113,7 @@ class Lowering
         continue unless is_node key, "key_literal"
         continue unless is_node(value, "fndef") and value[4] == "fat"
         @function_body value
+        @builder_calls value
 
 lower_tree = (tree, opts, allow_inline, allow_guards) ->
   bound_names = collect_bound_names tree
@@ -1070,7 +1131,7 @@ lower_tree = (tree, opts, allow_inline, allow_guards) ->
   if lowering.uses_type
     table.insert tree, 1, {"assign", {{"ref", lowering.type_name}}, {{"ref", "type"}}, [-1]: 0}
 
-  tree, lowering.lowered_count, lowering.inlined_count
+  tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count
 
 -- compiles the tree to check that Lua accepts the result, a function can go
 -- over one of Lua's limits when code is added to it
@@ -1088,11 +1149,11 @@ optimize = (tree, opts) ->
     return lower_tree tree, opts, true, true
 
   for {allow_inline, allow_guards} in *{{true, true}, {false, true}, {false, false}}
-    out, lowered, inlined = lower_tree copy_tree(tree), opts, allow_inline, allow_guards
-    return tree, 0, 0 if lowered == 0
-    return out, lowered, inlined if loads out
+    out, lowered, inlined, rewritten = lower_tree copy_tree(tree), opts, allow_inline, allow_guards
+    return tree, 0, 0, 0 if lowered == 0 and rewritten == 0
+    return out, lowered, inlined, rewritten if loads out
 
-  tree, 0, 0
+  tree, 0, 0, 0
 
 -- the module is the transform. `configure` returns a transform with options:
 --   skip: names that are never lowered

@@ -615,6 +615,14 @@ string_node = function(value, pos)
     [-1] = pos
   }
 end
+local BUFFER_METHODS = {
+  text = "write_escaped",
+  raw = "write",
+  widget = "render_widget",
+  render = "render",
+  capture = "capture",
+  element = "element"
+}
 local SCOPED_STATEMENTS
 do
   local _tbl_0 = { }
@@ -1673,6 +1681,79 @@ do
       end
       return stm
     end,
+    builder_calls = function(self, fn)
+      local buffer
+      local walk
+      walk = function(node)
+        if not (type(node) == "table") then
+          return 
+        end
+        local _exp_0 = node[1]
+        if "class" == _exp_0 then
+          return 
+        elseif "fndef" == _exp_0 then
+          if node[4] == "fat" then
+            return 
+          end
+        end
+        for k, v in pairs(node) do
+          if type(k) == "number" and k > 0 then
+            walk(v)
+          end
+        end
+        if not (node[1] == "chain") then
+          return 
+        end
+        local ref, call = node[2], node[3]
+        if not (is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table") then
+          return 
+        end
+        local name = ref[2]
+        if self.bound_names[name] then
+          return 
+        end
+        local method = BUFFER_METHODS[name]
+        if not (method) then
+          if not (ELEMENT_TAGS[name]) then
+            return 
+          end
+          method = "element"
+          table.insert(call[2], 1, string_node(name, node[-1]))
+        end
+        buffer = buffer or self:temp_name()
+        node[2] = {
+          "ref",
+          buffer,
+          [-1] = node[-1]
+        }
+        table.insert(node, 3, {
+          "colon",
+          method
+        })
+        self.rewritten_count = self.rewritten_count + 1
+      end
+      walk(fn[5])
+      if buffer and type(fn[5]) == "table" then
+        return table.insert(fn[5], 1, {
+          "assign",
+          {
+            {
+              "ref",
+              buffer,
+              [-1] = fn[-1]
+            }
+          },
+          {
+            {
+              "self",
+              "_buffer",
+              [-1] = fn[-1]
+            }
+          },
+          [-1] = fn[-1]
+        })
+      end
+    end,
     class_body = function(self, body)
       if not (type(body) == "table") then
         return 
@@ -1703,6 +1784,7 @@ do
                 break
               end
               self:function_body(value)
+              self:builder_calls(value)
               _continue_1 = true
             until true
             if not _continue_1 then
@@ -1732,6 +1814,7 @@ do
       self.temp_budget = 0
       self.inline = false
       self.inlined_count = 0
+      self.rewritten_count = 0
       self.guard_budget = 0
       self.type_name = "_wo_type"
       while self.used_names[self.type_name] do
@@ -1786,7 +1869,7 @@ lower_tree = function(tree, opts, allow_inline, allow_guards)
       [-1] = 0
     })
   end
-  return tree, lowering.lowered_count, lowering.inlined_count
+  return tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count
 end
 local loads
 loads = function(tree)
@@ -1819,15 +1902,15 @@ optimize = function(tree, opts)
     local _des_0 = _list_0[_index_0]
     local allow_inline, allow_guards
     allow_inline, allow_guards = _des_0[1], _des_0[2]
-    local out, lowered, inlined = lower_tree(copy_tree(tree), opts, allow_inline, allow_guards)
-    if lowered == 0 then
-      return tree, 0, 0
+    local out, lowered, inlined, rewritten = lower_tree(copy_tree(tree), opts, allow_inline, allow_guards)
+    if lowered == 0 and rewritten == 0 then
+      return tree, 0, 0, 0
     end
     if loads(out) then
-      return out, lowered, inlined
+      return out, lowered, inlined, rewritten
     end
   end
-  return tree, 0, 0
+  return tree, 0, 0, 0
 end
 return setmetatable({
   configure = function(opts)

@@ -65,6 +65,29 @@ cases = {
   }
 
   {
+    "calls that are made on the buffer"
+    [[
+  content: =>
+    div @attrs, -> text "in block"
+    out = capture -> span "captured"
+    raw out, "<hr>"
+    @each (item) ->
+      a href: item.url, item.name
+      text item.a, item.b
+    element @tag, "dynamic name"
+    nobr "unknown name"
+    text!
+    @with_default!
+
+  each: (fn) => fn url: "/u?a=1&b=2", name: "<n>", a: 1, b: "<b>"
+
+  with_default: (label=capture(-> span "default")) => raw label
+]]
+    props: { attrs: { class: "k" }, tag: "em" }
+    lowered: 3
+  }
+
+  {
     "dynamic attributes"
     [[
   content: =>
@@ -765,6 +788,57 @@ class Other extends Widget
       @helper!
       span "b"
 ]=]
+
+  it "calls the buffer for names that its scope provides", ->
+    code = [=[
+import Widget from require 'lapis.html'
+class Test extends Widget
+  content: =>
+    widget @child
+    render "some.module"
+    div @attrs, -> text @a, @b
+    @each (item) -> a href: item.url, capture -> raw item.html
+    nobr "unknown name"
+    callback text
+    @later = => div "another self"
+]=]
+    optimize = require "lapis.moonscript.widget_optimizer"
+    tree, lowered, inlined, rewritten = optimize assert parse.string code
+    lua_code = assert compile.tree tree
+
+    assert.same 6, rewritten
+    for call in *{":render_widget(self.child)", ':render("some.module")', ':element("div", self.attrs', ':element("a", {', ":capture(function()", ":write(item.html)"}
+      assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
+
+    -- not a name the scope is known to provide, not a call, and a function
+    -- with a self of its own
+    for call in *{'nobr("unknown name")', "callback(text)", 'div("another self")'}
+      assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
+
+  it "captures a function passed to content_for", ->
+    Request = require "lapis.request"
+    code = [=[
+import Widget from require 'lapis.html'
+write_to = (w) -> -> w._buffer\write "from outside"
+class Test extends Widget
+  content: =>
+    @content_for "head", -> title "Title"
+    @content_for "outside", write_to @
+]=]
+    optimize = require "lapis.moonscript.widget_optimizer"
+
+    for optimized in *{false, true}
+      tree = assert parse.string code
+      tree = optimize tree if optimized
+      widget = assert(loadstring (compile.tree tree))!!
+      helper = setmetatable {}, __index: Request.__base
+      widget\include_helper helper
+      widget\render_to_string!
+
+      assert.same {
+        _content_for_head: "<title>Title</title>"
+        _content_for_outside: "from outside"
+      }, helper
 
   it "only keeps a block in its own scope when it declares a name", ->
     scopes = (body) ->

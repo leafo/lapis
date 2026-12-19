@@ -299,6 +299,11 @@ class Buffer
     else
       @write_escaped first
 
+  -- these are called by code from the widget optimizer in place of the names
+  -- that the scope provides
+  element: (name, ...) => element @, name, ...
+  capture: (fn) => concat @with_temp fn
+
   element_held: (name, first, extra) =>
     if extra
       element @, name, first, unpack extra, 1, extra.n
@@ -474,7 +479,7 @@ class Widget
       when "string"
         escape val
       when "function"
-        getfenv(val).capture val
+        @_buffer\capture val
       else
         error "Got unknown type for content_for value: #{type val}"
 

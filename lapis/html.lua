@@ -481,6 +481,12 @@ do
         return self:write_escaped(first)
       end
     end,
+    element = function(self, name, ...)
+      return element(self, name, ...)
+    end,
+    capture = function(self, fn)
+      return concat(self:with_temp(fn))
+    end,
     element_held = function(self, name, first, extra)
       if extra then
         return element(self, name, first, unpack(extra, 1, extra.n))
@@ -640,7 +646,7 @@ do
       if "string" == _exp_0 then
         val = escape(val)
       elseif "function" == _exp_0 then
-        val = getfenv(val).capture(val)
+        val = self._buffer:capture(val)
       else
         val = error("Got unknown type for content_for value: " .. tostring(type(val)))
       end
