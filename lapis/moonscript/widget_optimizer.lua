@@ -740,17 +740,20 @@ local Lowering
 do
   local _class_0
   local _base_0 = {
-    function_body = function(self, fn)
+    function_body = function(self, fn, buffer_name)
+      if buffer_name == nil then
+        buffer_name = self.buffer_name
+      end
       local outer_budget, outer_inline, outer_buffer = self.temp_budget, self.inline, self.buffer_name
       local outer_guards = self.guard_budget
-      self.buffer_name = nil
+      self.buffer_name = buffer_name
       self.guard_budget = self.allow_guards and MAX_FUNCTION_GUARDS or 0
-      local budget = MAX_FUNCTION_LOCALS - estimate_locals(fn, function(stm)
+      local budget = MAX_FUNCTION_LOCALS - 1 - estimate_locals(fn, function(stm)
         return self:tag_name(stm) ~= nil
       end)
       self.inline = self.allow_inline and budget >= MIN_INLINE_BUDGET and function_size(fn, true) <= MAX_FUNCTION_NODES
       if not (self.inline) then
-        budget = MAX_FUNCTION_LOCALS - estimate_locals(fn)
+        budget = MAX_FUNCTION_LOCALS - 1 - estimate_locals(fn)
       end
       self.temp_budget = math.min(MAX_TEMPS, budget)
       if function_size(fn) > MAX_FUNCTION_NODES then
@@ -1143,8 +1146,6 @@ do
       return ops
     end,
     emit = function(self, ops, pos)
-      local buffer_calls = 0
-      local has_block = false
       local merge
       merge = function(ops)
         local merged = { }
@@ -1169,46 +1170,15 @@ do
             })
           end
         end
-        for _index_0 = 1, #merged do
-          local op = merged[_index_0]
-          if not (op[1] == "eval" or op[1] == "block" or op[1] == "guard") then
-            buffer_calls = buffer_calls + 1
-          end
-          if op[1] == "block" then
-            has_block = true
-          end
-        end
         return merged
       end
       local merged = merge(ops)
-      local self_buffer = {
-        "self",
-        "_buffer",
-        [-1] = pos
-      }
-      local outer_buffer = self.buffer_name and {
+      local buffer = {
         "ref",
         self.buffer_name,
         [-1] = pos
       }
-      local buffer
-      if ops.buffer_name and (has_block or buffer_calls > 1) then
-        buffer = {
-          "ref",
-          ops.buffer_name,
-          [-1] = pos
-        }
-      elseif outer_buffer then
-        buffer = outer_buffer
-      elseif buffer_calls > 1 then
-        buffer = {
-          "ref",
-          self:temp_name(),
-          [-1] = pos
-        }
-      else
-        buffer = self_buffer
-      end
+      self.uses_buffer = true
       local call
       call = function(method, args)
         return {
@@ -1226,18 +1196,6 @@ do
         }
       end
       local out = { }
-      if not (buffer == self_buffer or buffer == outer_buffer) then
-        table.insert(out, {
-          "assign",
-          {
-            buffer
-          },
-          {
-            outer_buffer or self_buffer
-          },
-          [-1] = pos
-        })
-      end
       local emit_ops
       emit_ops = function(merged, out)
         for _index_0 = 1, #merged do
@@ -1421,12 +1379,9 @@ do
       end
       return count
     end,
-    blocks = function(self, ops, used, group)
+    blocks = function(self, ops, used)
       if used == nil then
         used = 0
-      end
-      if group == nil then
-        group = ops
       end
       local temps = self:count_temps(ops)
       local out = { }
@@ -1436,14 +1391,10 @@ do
           local op = ops[_index_0]
           local _exp_0 = op[1]
           if "block" == _exp_0 then
-            local outer_budget, outer_buffer = self.temp_budget, self.buffer_name
-            self.temp_budget = self.temp_budget - (used + temps + 1)
-            if not (self.buffer_name) then
-              group.buffer_name = group.buffer_name or self:temp_name()
-              self.buffer_name = group.buffer_name
-            end
+            local outer_budget = self.temp_budget
+            self.temp_budget = self.temp_budget - (used + temps)
             local body, before, after = self:statements(op[2], true)
-            self.temp_budget, self.buffer_name = outer_budget, outer_buffer
+            self.temp_budget = outer_budget
             self.inlined_count = self.inlined_count + 1
             if before then
               table.insert(out, {
@@ -1522,7 +1473,6 @@ do
           end
           return _accum_0
         end)())
-        local rest
         do
           local _accum_0 = { }
           local _len_0 = 1
@@ -1532,10 +1482,8 @@ do
               _len_0 = _len_0 + 1
             end
           end
-          rest = _accum_0
+          pending = _accum_0
         end
-        rest.buffer_name = pending.buffer_name
-        pending = rest
         return edge
       end
       local flush
@@ -1579,7 +1527,7 @@ do
           if pending and self:count_temps(pending) + self:count_temps(ops) + 1 > self.temp_budget then
             flush()
           end
-          self:blocks(ops, pending and self:count_temps(pending) or 0, pending or ops)
+          self:blocks(ops, pending and self:count_temps(pending) or 0)
           if pending then
             for _index_1 = 1, #ops do
               local op = ops[_index_1]
@@ -1652,8 +1600,7 @@ do
       end
       return stm
     end,
-    builder_calls = function(self, fn)
-      local buffer
+    builder_calls = function(self, fn, buffer)
       local walk
       walk = function(node)
         if not (type(node) == "table") then
@@ -1695,7 +1642,6 @@ do
         if not (BUFFER_METHODS[name]) then
           table.insert(call[2], 1, string_node(name, node[-1]))
         end
-        buffer = buffer or self:temp_name()
         node[2] = {
           "ref",
           buffer,
@@ -1706,28 +1652,9 @@ do
           method
         })
         self.rewritten_count = self.rewritten_count + 1
+        self.uses_buffer = true
       end
-      walk(fn[5])
-      if buffer and type(fn[5]) == "table" then
-        return table.insert(fn[5], 1, {
-          "assign",
-          {
-            {
-              "ref",
-              buffer,
-              [-1] = fn[-1]
-            }
-          },
-          {
-            {
-              "self",
-              "_buffer",
-              [-1] = fn[-1]
-            }
-          },
-          [-1] = fn[-1]
-        })
-      end
+      return walk(fn[5])
     end,
     class_body = function(self, body)
       if not (type(body) == "table") then
@@ -1758,8 +1685,35 @@ do
                 _continue_1 = true
                 break
               end
-              self:function_body(value)
-              self:builder_calls(value)
+              if not (type(value[5]) == "table") then
+                _continue_1 = true
+                break
+              end
+              local buffer = self:temp_name()
+              self.uses_buffer = false
+              self:function_body(value, buffer)
+              self:builder_calls(value, buffer)
+              if self.uses_buffer then
+                local pos = value[-1]
+                table.insert(value[5], 1, {
+                  "assign",
+                  {
+                    {
+                      "ref",
+                      buffer,
+                      [-1] = pos
+                    }
+                  },
+                  {
+                    {
+                      "self",
+                      "_buffer",
+                      [-1] = pos
+                    }
+                  },
+                  [-1] = pos
+                })
+              end
               _continue_1 = true
             until true
             if not _continue_1 then

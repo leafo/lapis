@@ -585,18 +585,21 @@ class Lowering
     while @used_names[@type_name]
       @type_name ..= "_"
 
-  -- lower the body of a function, limiting temporaries to what fits
-  function_body: (fn) =>
+  -- lower the body of a function, limiting temporaries to what fits.
+  -- buffer_name is the local that holds the buffer, a block shares the one
+  -- of the method it's in
+  function_body: (fn, buffer_name=@buffer_name) =>
     outer_budget, outer_inline, outer_buffer = @temp_budget, @inline, @buffer_name
     outer_guards = @guard_budget
-    @buffer_name = nil
+    @buffer_name = buffer_name
     @guard_budget = @allow_guards and MAX_FUNCTION_GUARDS or 0
 
-    budget = MAX_FUNCTION_LOCALS - estimate_locals fn, (stm) -> @tag_name(stm) != nil
+    -- one local is the buffer
+    budget = MAX_FUNCTION_LOCALS - 1 - estimate_locals fn, (stm) -> @tag_name(stm) != nil
     @inline = @allow_inline and budget >= MIN_INLINE_BUDGET and function_size(fn, true) <= MAX_FUNCTION_NODES
 
     unless @inline
-      budget = MAX_FUNCTION_LOCALS - estimate_locals fn
+      budget = MAX_FUNCTION_LOCALS - 1 - estimate_locals fn
 
     @temp_budget = math.min MAX_TEMPS, budget
 
@@ -830,9 +833,6 @@ class Lowering
     ops
 
   emit: (ops, pos) =>
-    buffer_calls = 0
-    has_block = false
-
     merge = (ops) ->
       merged = {}
       for op in *ops
@@ -844,27 +844,12 @@ class Lowering
         else
           table.insert merged, {unpack op}
 
-      for op in *merged
-        buffer_calls += 1 unless op[1] == "eval" or op[1] == "block" or op[1] == "guard"
-        has_block = true if op[1] == "block"
-
       merged
 
     merged = merge ops
 
-    self_buffer = {"self", "_buffer", [-1]: pos}
-
-    -- a block moved into the function uses the local of the tag around it
-    outer_buffer = @buffer_name and {"ref", @buffer_name, [-1]: pos}
-
-    buffer = if ops.buffer_name and (has_block or buffer_calls > 1)
-      {"ref", ops.buffer_name, [-1]: pos}
-    elseif outer_buffer
-      outer_buffer
-    elseif buffer_calls > 1
-      {"ref", @temp_name!, [-1]: pos}
-    else
-      self_buffer
+    buffer = {"ref", @buffer_name, [-1]: pos}
+    @uses_buffer = true
 
     call = (method, args) ->
       {
@@ -876,9 +861,6 @@ class Lowering
       }
 
     out = {}
-
-    unless buffer == self_buffer or buffer == outer_buffer
-      table.insert out, {"assign", {buffer}, {outer_buffer or self_buffer}, [-1]: pos}
 
     local emit_ops
     emit_ops = (merged, out) ->
@@ -950,9 +932,8 @@ class Lowering
     count
 
   -- lower the bodies of blocks that were passed as tag content. used is how
-  -- many temporaries are in scope around the operations, group is the list
-  -- of operations they will be emitted with
-  blocks: (ops, used=0, group=ops) =>
+  -- many temporaries are in scope around the operations
+  blocks: (ops, used=0) =>
     temps = @count_temps ops
     out = {}
 
@@ -960,15 +941,11 @@ class Lowering
       switch op[1]
         when "block"
           -- the body runs with the temporaries before it still in scope
-          outer_budget, outer_buffer = @temp_budget, @buffer_name
-          @temp_budget -= used + temps + 1
-
-          unless @buffer_name
-            group.buffer_name or= @temp_name!
-            @buffer_name = group.buffer_name
+          outer_budget = @temp_budget
+          @temp_budget -= used + temps
 
           body, before, after = @statements op[2], true
-          @temp_budget, @buffer_name = outer_budget, outer_buffer
+          @temp_budget = outer_budget
           @inlined_count += 1
 
           -- static html at the edges of the body is written with the tags
@@ -1019,9 +996,7 @@ class Lowering
       return nil if first > last
 
       edge = table.concat [pending[i][2] for i=first,last]
-      rest = [op for i, op in ipairs pending when i < first or i > last]
-      rest.buffer_name = pending.buffer_name
-      pending = rest
+      pending = [op for i, op in ipairs pending when i < first or i > last]
       edge
 
     flush = (last) ->
@@ -1053,7 +1028,7 @@ class Lowering
       if pending and @count_temps(pending) + @count_temps(ops) + 1 > @temp_budget
         flush!
 
-      @blocks ops, pending and @count_temps(pending) or 0, pending or ops
+      @blocks ops, pending and @count_temps(pending) or 0
 
       if pending
         for op in *ops
@@ -1104,12 +1079,8 @@ class Lowering
     stm
 
   -- calls that are left for the builder are made on the buffer, so the names
-  -- don't have to be found through the scope of the buffer. The buffer is
-  -- read once into a local that functions inside the method share, like they
-  -- share the scope
-  builder_calls: (fn) =>
-    local buffer
-
+  -- don't have to be found through the scope of the buffer
+  builder_calls: (fn, buffer) =>
     walk = (node) ->
       return unless type(node) == "table"
 
@@ -1140,16 +1111,13 @@ class Lowering
       unless BUFFER_METHODS[name]
         table.insert call[2], 1, string_node(name, node[-1])
 
-      buffer or= @temp_name!
       node[2] = {"ref", buffer, [-1]: node[-1]}
       table.insert node, 3, {"colon", method}
       @rewritten_count += 1
+      @uses_buffer = true
 
     -- default arguments are evaluated before the local exists
     walk fn[5]
-
-    if buffer and type(fn[5]) == "table"
-      table.insert fn[5], 1, {"assign", {{"ref", buffer, [-1]: fn[-1]}}, {{"self", "_buffer", [-1]: fn[-1]}}, [-1]: fn[-1]}
 
   class_body: (body) =>
     return unless type(body) == "table"
@@ -1163,8 +1131,18 @@ class Lowering
         -- only instance methods, where self is the widget
         continue unless is_node key, "key_literal"
         continue unless is_node(value, "fndef") and value[4] == "fat"
-        @function_body value
-        @builder_calls value
+        continue unless type(value[5]) == "table"
+
+        -- the buffer is read once into a local that everything in the
+        -- method shares, like the functions inside of it share the scope
+        buffer = @temp_name!
+        @uses_buffer = false
+        @function_body value, buffer
+        @builder_calls value, buffer
+
+        if @uses_buffer
+          pos = value[-1]
+          table.insert value[5], 1, {"assign", {{"ref", buffer, [-1]: pos}}, {{"self", "_buffer", [-1]: pos}}, [-1]: pos}
 
 -- wraps the methods that read no global other than the known ones with the
 -- _mark_direct function of lapis.html, returns how many

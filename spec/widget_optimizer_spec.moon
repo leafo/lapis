@@ -775,17 +775,10 @@ class Other extends Widget
     assert.same 1, count_inlined "    div ->\n      for i=1,2\n        continue if i == 1\n        text i\n"
 
   it "returns code that loads when the result goes over a limit of Lua", ->
-    -- nesting this deep loads, but not with the blocks that lowering adds.
-    -- The assignment makes each block keep a scope of its own
-    lines = {"  content: =>"}
-    indent = 2
-    for d=1,60
-      table.insert lines, "#{string.rep "  ", indent}div class: 'd', ->"
-      table.insert lines, "#{string.rep "  ", indent + 1}x = d"
-      table.insert lines, "#{string.rep "  ", indent + 1}for i=1,1"
-      indent += 2
-    table.insert lines, "#{string.rep "  ", indent}text 'x'"
-    body = table.concat(lines, "\n") .. "\n"
+    -- with self this is every local a function can have, there isn't one
+    -- left for the buffer
+    names = ["v#{i}" for i=1,199]
+    body = "  content: =>\n    #{table.concat names, ", "} = 1\n    div class: 'd', v1\n"
 
     plain = load_widget body
     assert.has_error -> load_widget body, verify: false
@@ -938,15 +931,14 @@ class Test extends Widget
       -- the class is compiled into a scope as well
       select(2, lua_code\gsub "\n%s*do%f[\n]", "") - 1
 
-    -- one scope holds the local for the buffer
-    assert.same 1, scopes [=[
+    assert.same 0, scopes [=[
   content: =>
     div -> section -> ul ->
       @helper!
       li -> @helper! if @a
 ]=]
 
-    assert.same 2, scopes [=[
+    assert.same 1, scopes [=[
   content: =>
     div -> section ->
       name = @name
@@ -954,7 +946,7 @@ class Test extends Widget
 ]=]
 
     -- these are compiled with a local in front of them
-    assert.same 5, scopes [=[
+    assert.same 4, scopes [=[
   content: =>
     div -> @items.first
     div ->
