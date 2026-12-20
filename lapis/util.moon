@@ -452,7 +452,9 @@ autoload = do
         mod = try_require prefix .. "." .. mod_name
 
         unless mod
-          mod = try_require prefix .. "." .. underscore mod_name
+          underscored = underscore mod_name
+          if underscored != mod_name
+            mod = try_require prefix .. "." .. underscored
 
         break if mod
 

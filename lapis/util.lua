@@ -487,7 +487,10 @@ do
           local prefix = prefixes[_index_0]
           mod = try_require(prefix .. "." .. mod_name)
           if not (mod) then
-            mod = try_require(prefix .. "." .. underscore(mod_name))
+            local underscored = underscore(mod_name)
+            if underscored ~= mod_name then
+              mod = try_require(prefix .. "." .. underscored)
+            end
           end
           if mod then
             break
