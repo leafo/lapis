@@ -384,12 +384,12 @@ do
   local _class_0
   local _base_0 = {
     builders = {
-      html_5 = function(...)
-        raw('<!DOCTYPE HTML>')
+      html_5 = function(buffer, ...)
+        buffer:write('<!DOCTYPE HTML>')
         if type((...)) == "table" then
-          return html(...)
+          return buffer:element("html", ...)
         else
-          return html({
+          return buffer:element("html", {
             lang = "en"
           }, ...)
         end
@@ -466,8 +466,8 @@ do
           if not (handler) then
             local builder = self.builders[name]
             if not (builder == nil) then
-              handler = function(...)
-                return self:call(builder, ...)
+              return function(...)
+                return builder(self, ...)
               end
             end
           end
@@ -563,6 +563,14 @@ do
     end,
     element = function(self, name, ...)
       return element(self, name, ...)
+    end,
+    build = function(self, name, ...)
+      local builder = self.builders[name]
+      if builder == nil then
+        return element(self, name, ...)
+      else
+        return builder(self, ...)
+      end
     end,
     capture = function(self, fn)
       return concat(self:with_temp(fn))

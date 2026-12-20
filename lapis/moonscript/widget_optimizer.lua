@@ -47,7 +47,6 @@ do
     "newproxy",
     "gcinfo",
     "rawlen",
-    "html_5",
     "super"
   }
   for _index_0 = 1, #_list_0 do
@@ -56,6 +55,9 @@ do
   end
   OTHER_GLOBALS = _tbl_0
 end
+local BUILDERS = {
+  html_5 = true
+}
 local INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
 local MAX_TEMPS = 100
 local MAX_FUNCTION_LOCALS = 150
@@ -1678,15 +1680,19 @@ do
           return 
         end
         local name = ref[2]
-        if not (self:global_name(ref)) then
+        if not (self.names[ref] == "global") then
           return 
         end
-        local method = BUFFER_METHODS[name]
+        local method
+        if self.builders[name] then
+          method = "build"
+        elseif not self.skip[name] then
+          method = BUFFER_METHODS[name] or self:element_name(name) and "element"
+        end
         if not (method) then
-          if not (self:element_name(name)) then
-            return 
-          end
-          method = "element"
+          return 
+        end
+        if not (BUFFER_METHODS[name]) then
           table.insert(call[2], 1, string_node(name, node[-1]))
         end
         buffer = buffer or self:temp_name()
@@ -1770,14 +1776,14 @@ do
   }
   _base_0.__index = _base_0
   _class_0 = setmetatable({
-    __init = function(self, names, skip, used_names, allow_inline, allow_guards)
+    __init = function(self, names, skip, builders, used_names, allow_inline, allow_guards)
       if allow_inline == nil then
         allow_inline = true
       end
       if allow_guards == nil then
         allow_guards = true
       end
-      self.names, self.skip, self.used_names, self.allow_inline, self.allow_guards = names, skip, used_names, allow_inline, allow_guards
+      self.names, self.skip, self.builders, self.used_names, self.allow_inline, self.allow_guards = names, skip, builders, used_names, allow_inline, allow_guards
       self.temp_count = 0
       self.lowered_count = 0
       self.temp_budget = 0
@@ -1960,21 +1966,43 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
   for name in pairs(KNOWN_GLOBALS) do
     skip[name] = true
   end
-  if opts then
-    local _list_0 = {
-      opts.skip or { },
-      opts.globals or { }
-    }
+  local builders
+  do
+    local _tbl_0 = { }
+    for name in pairs(BUILDERS) do
+      _tbl_0[name] = true
+    end
+    builders = _tbl_0
+  end
+  if opts and opts.skip then
+    local _list_0 = opts.skip
     for _index_0 = 1, #_list_0 do
-      local option = _list_0[_index_0]
-      for _index_1 = 1, #option do
-        local name = option[_index_1]
-        skip[name] = true
+      local name = _list_0[_index_0]
+      if not (skip[name] or BUFFER_METHODS[name]) then
+        builders[name] = true
       end
     end
   end
+  if opts and opts.globals then
+    local _list_0 = opts.globals
+    for _index_0 = 1, #_list_0 do
+      local name = _list_0[_index_0]
+      skip[name] = true
+      builders[name] = nil
+    end
+  end
+  for name in pairs(builders) do
+    skip[name] = true
+  end
+  if opts and opts.skip then
+    local _list_0 = opts.skip
+    for _index_0 = 1, #_list_0 do
+      local name = _list_0[_index_0]
+      skip[name] = true
+    end
+  end
   local used_names = collect_used_names(tree)
-  local lowering = Lowering(names, skip, used_names, allow_inline, allow_guards)
+  local lowering = Lowering(names, skip, builders, used_names, allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") then

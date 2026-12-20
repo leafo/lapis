@@ -557,31 +557,68 @@ describe "lapis.moonscript.widget_optimizer", ->
     assert.same 0, count
     assert.same "<div>x</div>", exported!\render_to_string!
 
-  it "doesn't lower names passed to skip or globals", ->
+  it "doesn't lower names passed to globals", ->
     body = [[
   content: =>
-    time "x"
     app_fn "z"
     loadstring "return 1"
     div "y"
 ]]
-    _G.time = (v) -> "not an element"
-    _G.app_fn = _G.time
-    finally ->
-      _G.time = nil
-      _G.app_fn = nil
+    _G.app_fn = (v) -> "not an element"
+    finally -> _G.app_fn = nil
 
     plain = load_widget body
-    optimized, count = load_widget body, skip: {"time"}, globals: {"app_fn"}
+    optimized, count = load_widget body, globals: {"app_fn"}
 
     assert.same 1, count
     assert.same "<div>y</div>", plain!\render_to_string!
     assert.same "<div>y</div>", optimized!\render_to_string!
 
-    -- without the options the globals are not known about, a global that
-    -- Lua provides is
+    -- without the option the global is not known about, a global that Lua
+    -- provides is
     unlisted = load_widget body, true
-    assert.same "<time>x</time><app_fn>z</app_fn><div>y</div>", unlisted!\render_to_string!
+    assert.same "<app_fn>z</app_fn><div>y</div>", unlisted!\render_to_string!
+
+  it "calls the builders of the buffer for html_5 and names passed to skip", ->
+    code = [=[
+import Widget from require 'lapis.html'
+class Test extends Widget
+  content: =>
+    html_5 class: "page", ->
+      @with_builder ->
+        shout "inside", -> em "block"
+      shout "after"
+
+  with_builder: (fn) =>
+    buffer = @_buffer
+    before = buffer.builders
+    buffer.builders = setmetatable {
+      shout: (buffer, value, block) ->
+        buffer\write value\upper!
+        block! if block
+    }, __index: before
+    fn!
+    buffer.builders = before
+]=]
+    optimize = require "lapis.moonscript.widget_optimizer"
+    load_code = (transform) ->
+      tree = assert parse.string code
+      local direct
+      if transform
+        tree, _, _, _, direct = transform tree
+      lua_code = assert compile.tree tree
+      assert(loadstring lua_code)!, direct, lua_code
+
+    plain = load_code!
+    optimized, direct, lua_code = load_code optimize.configure skip: {"shout"}
+
+    assert.same 2, direct
+    for call in *{':build("html_5", {', ':build("shout", "inside", function()', ':build("shout", "after")'}
+      assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
+
+    expected = [[<!DOCTYPE HTML><html class="page">INSIDE<em>block</em><shout>after</shout></html>]]
+    assert.same expected, plain!\render_to_string!
+    assert.same expected, optimized!\render_to_string!
 
   it "runs methods of other classes called with the rendering widget", ->
     code = [[
@@ -853,8 +890,8 @@ class Test extends Widget
     tree, lowered, inlined, rewritten = optimize assert parse.string code
     lua_code = assert compile.tree tree
 
-    assert.same 6, rewritten
-    for call in *{":render_widget(self.child)", ':render("some.module")', ':element("div", self.attrs', ':element("a", {', ":capture(function()", ":write(item.html)"}
+    assert.same 7, rewritten
+    for call in *{":render_widget(self.child)", ':render("some.module")', ':element("div", self.attrs', ':element("a", {', ":capture(function()", ":write(item.html)", ':build("html_5")'}
       assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
 
     -- the builder is called on the buffer when the value is a table
@@ -864,9 +901,8 @@ class Test extends Widget
     -- any global that Lua doesn't provide is the name of a tag
     assert lua_code\find("<nobr>any name</nobr>", 1, true), "missing nobr in:\n#{lua_code}"
 
-    -- a builder function of the buffer, not a call, and a function with a
-    -- self of its own
-    for call in *{"html_5()", "self:callback(text)", 'div("another self")'}
+    -- not a call, and a function with a self of its own
+    for call in *{"self:callback(text)", 'div("another self")'}
       assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
 
   it "captures a function passed to content_for", ->

@@ -31,7 +31,7 @@
 -- configuration:
 -- * any global function call is optimized into a tag, unless the name is a Lua global, `ngx`, `jit`, `bit`, or `html_5`. This is the same rule the buffer's scope uses at runtime, but the transformer can't see what globals exist when the widget renders, so other names have to be listed
 -- * globals: names of your own global functions. They are called as they are, and a method that uses them can still be marked
--- * skip: names that are added to the buffer's scope at runtime. They are called as they are, and a method that uses them is not marked
+-- * skip: names of builders that are added to the buffer's `builders` table at runtime. They are called with `@_buffer\build "name", ...`, which makes a regular tag when there is no builder with that name. `html_5` is always called this way
 --
 --     require("lapis.moonscript.widget_optimizer").configure globals: {"format_date"}, skip: {"js_if"}
 
@@ -50,14 +50,16 @@ VOID_TAGS = {name, true for name in *{
 
 -- globals that aren't the name of a tag, and that a method can't read and
 -- still be called without the scope of the buffer: the ones Lua has for
--- environments and loading code, the builder functions of a buffer, and the
--- name of the parent method
+-- environments and loading code, and the name of the parent method
 OTHER_GLOBALS = {name, true for name in *{
   "getfenv", "setfenv", "load", "loadstring", "loadfile", "dofile", "module"
   "newproxy", "gcinfo", "rawlen"
 
-  "html_5", "super"
+  "super"
 }}
+
+-- names that are called through the builders of the buffer
+BUILDERS = { html_5: true }
 
 INVALID_ATTRIBUTE_NAME = "[%s%c\"'>/=]"
 
@@ -570,7 +572,7 @@ inlinable = do
 -- that order, an argument is stored in a temporary when evaluating it could
 -- run other code, or when a later argument could change what it evaluates to.
 class Lowering
-  new: (@names, @skip, @used_names, @allow_inline=true, @allow_guards=true) =>
+  new: (@names, @skip, @builders, @used_names, @allow_inline=true, @allow_guards=true) =>
     @temp_count = 0
     @lowered_count = 0
     @temp_budget = 0
@@ -1126,12 +1128,16 @@ class Lowering
       return unless is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table"
 
       name = ref[2]
-      return unless @global_name ref
+      return unless @names[ref] == "global"
 
-      method = BUFFER_METHODS[name]
-      unless method
-        return unless @element_name name
-        method = "element"
+      method = if @builders[name]
+        "build"
+      elseif not @skip[name]
+        BUFFER_METHODS[name] or @element_name(name) and "element"
+
+      return unless method
+
+      unless BUFFER_METHODS[name]
         table.insert call[2], 1, string_node(name, node[-1])
 
       buffer or= @temp_name!
@@ -1216,13 +1222,25 @@ lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
   for name in pairs KNOWN_GLOBALS
     skip[name] = true
 
-  if opts
-    for option in *{opts.skip or {}, opts.globals or {}}
-      for name in *option
-        skip[name] = true
+  builders = {name, true for name in pairs BUILDERS}
+  if opts and opts.skip
+    for name in *opts.skip
+      builders[name] = true unless skip[name] or BUFFER_METHODS[name]
+
+  if opts and opts.globals
+    for name in *opts.globals
+      skip[name] = true
+      builders[name] = nil
+
+  for name in pairs builders
+    skip[name] = true
+
+  if opts and opts.skip
+    for name in *opts.skip
+      skip[name] = true
 
   used_names = collect_used_names tree
-  lowering = Lowering names, skip, used_names, allow_inline, allow_guards
+  lowering = Lowering names, skip, builders, used_names, allow_inline, allow_guards
 
   for stm in *tree
     if is_node stm, "class"
@@ -1263,8 +1281,8 @@ optimize = (tree, opts) ->
   tree, 0, 0, 0, 0
 
 -- the module is the transform. `configure` returns a transform with options:
---   skip: names that aren't tags, and that the scope of the buffer provides
---     when the widget renders
+--   skip: names of builders that the buffer has when the widget renders.
+--     They are called with the build method of the buffer
 --   globals: names of globals that aren't tags. A method can read them and
 --     still be called without the scope of the buffer
 --   verify: set to false to skip checking that the result loads

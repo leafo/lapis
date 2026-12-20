@@ -210,13 +210,15 @@ RESERVED_NAMES = {name, true for name in *{
 }}
 
 class Buffer
+  -- functions called in place of making an element with their name, they
+  -- receive the buffer followed by the arguments of the call
   builders: {
-    html_5: (...) ->
-      raw '<!DOCTYPE HTML>'
+    html_5: (buffer, ...) ->
+      buffer\write '<!DOCTYPE HTML>'
       if type((...)) == "table"
-        html ...
+        buffer\element "html", ...
       else
-        html lang: "en", ...
+        buffer\element "html", {lang: "en"}, ...
   }
 
   new: (@buffer) =>
@@ -254,10 +256,15 @@ class Buffer
           return default unless default == nil
           return nil if RESERVED_NAMES[name]
 
+        -- note: builders are not cached in the scope like elements
+        -- Why? in case the available set of builders is changed dynamically
+        -- during a buffer's render. This is very rare case in the js_if, etc.
+        -- js template idea used in itchio, probably worth revisiting at some
+        -- point
         unless handler
           builder = @builders[name]
           unless builder == nil
-            handler = (...) -> @call builder, ...
+            return (...) -> builder @, ...
 
         unless handler
           handler = (...) -> element @, name, ...
@@ -344,6 +351,14 @@ class Buffer
   -- these are called by code from the widget optimizer in place of the names
   -- that the scope provides
   element: (name, ...) => element @, name, ...
+
+  -- calls the builder with the name, makes an element when there isn't one
+  build: (name, ...) =>
+    builder = @builders[name]
+    if builder == nil
+      element @, name, ...
+    else
+      builder @, ...
   capture: (fn) => concat @with_temp fn
 
   _element_held: (name, first, extra) =>
