@@ -1051,7 +1051,9 @@ class Test extends Widget
     @seen = debug.getinfo(1, "f").func == @@__base.content
     div class: "a", -> text @name
     @tagged "x"
+    @guarded "g"
     @untagged!
+  guarded: (v) => strong v
   tagged: (v) =>
     li v, tostring 5
     @inner!
@@ -1075,11 +1077,11 @@ class Test extends Widget
     optimized, direct = load_code optimize
 
     -- not the constructor, and not a method that reads an unknown global
-    assert.same 3, direct
-    assert.same 4, select 2, load_code optimize.configure globals: {"app_name"}
+    assert.same 4, direct
+    assert.same 5, select 2, load_code optimize.configure globals: {"app_name"}
 
     widget = optimized name: "N"
-    assert.same [[<div class="a">N</div><li>x5</li><span>i</span><nobr>n</nobr><span>i</span>]], widget\render_to_string!
+    assert.same [[<div class="a">N</div><li>x5</li><span>i</span><strong>g</strong><nobr>n</nobr><span>i</span>]], widget\render_to_string!
     assert.same plain(name: "N")\render_to_string!, widget\render_to_string!
 
     -- there are no function environments after Lua 5.1

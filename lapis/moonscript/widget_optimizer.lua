@@ -1963,7 +1963,6 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
       lowering:class_body(stm[4])
     end
   end
-  local direct_count = direct_methods(tree, used_names, opts)
   if lowering.uses_type then
     table.insert(tree, 1, {
       "assign",
@@ -1982,6 +1981,7 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
       [-1] = 0
     })
   end
+  local direct_count = direct_methods(tree, used_names, opts)
   return tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count, direct_count
 end
 local loads

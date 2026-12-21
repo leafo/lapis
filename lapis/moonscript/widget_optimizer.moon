@@ -1224,10 +1224,10 @@ lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
     if is_node stm, "class"
       lowering\class_body stm[4]
 
-  direct_count = direct_methods tree, used_names, opts
-
   if lowering.uses_type
     table.insert tree, 1, {"assign", {{"ref", lowering.type_name}}, {{"ref", "type"}}, [-1]: 0}
+
+  direct_count = direct_methods tree, used_names, opts
 
   tree, lowering.lowered_count, lowering.inlined_count, lowering.rewritten_count, direct_count
 
