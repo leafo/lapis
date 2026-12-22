@@ -120,36 +120,36 @@ ngx_req = {
       {}
 }
 
-lazy_tbl = (tbl, index) ->
-  setmetatable tbl, {
-    __index: (key) =>
-      fn = index[key]
-      if fn
-        with res = fn @
-          @[key] = res
-  }
-
+request_mt = {
+  __metatable: false
+  __index: (key) =>
+    fn = ngx_req[key]
+    if fn
+      with res = fn @
+        @[key] = res
+}
 
 build_request = (unlazy=false) ->
-  with t = lazy_tbl {}, ngx_req
+  with t = setmetatable {}, request_mt
     if unlazy
       for k in pairs ngx_req
         t[k]
 
+add_header = (k, v) =>
+  old = @headers[k]
+  switch type old
+    when "nil"
+      @headers[k] = v
+    when "table"
+      old[#old + 1] = v
+      @headers[k] = old
+    else
+      @headers[k] = {old, v}
+
 build_response = ->
   {
     req: build_request!
-    add_header: (k, v) =>
-      old = @headers[k]
-      switch type old
-        when "nil"
-          @headers[k] = v
-        when "table"
-          old[#old + 1] = v
-          @headers[k] = old
-        else
-          @headers[k] = {old, v}
-
+    :add_header
     headers: ngx.header
   }
 

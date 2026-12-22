@@ -173,28 +173,26 @@ local ngx_req = {
     end
   end
 }
-local lazy_tbl
-lazy_tbl = function(tbl, index)
-  return setmetatable(tbl, {
-    __index = function(self, key)
-      local fn = index[key]
-      if fn then
-        do
-          local res = fn(self)
-          self[key] = res
-          return res
-        end
+local request_mt = {
+  __metatable = false,
+  __index = function(self, key)
+    local fn = ngx_req[key]
+    if fn then
+      do
+        local res = fn(self)
+        self[key] = res
+        return res
       end
     end
-  })
-end
+  end
+}
 local build_request
 build_request = function(unlazy)
   if unlazy == nil then
     unlazy = false
   end
   do
-    local t = lazy_tbl({ }, ngx_req)
+    local t = setmetatable({ }, request_mt)
     if unlazy then
       for k in pairs(ngx_req) do
         local _scrap_0 = t[k]
@@ -203,25 +201,27 @@ build_request = function(unlazy)
     return t
   end
 end
+local add_header
+add_header = function(self, k, v)
+  local old = self.headers[k]
+  local _exp_0 = type(old)
+  if "nil" == _exp_0 then
+    self.headers[k] = v
+  elseif "table" == _exp_0 then
+    old[#old + 1] = v
+    self.headers[k] = old
+  else
+    self.headers[k] = {
+      old,
+      v
+    }
+  end
+end
 local build_response
 build_response = function()
   return {
     req = build_request(),
-    add_header = function(self, k, v)
-      local old = self.headers[k]
-      local _exp_0 = type(old)
-      if "nil" == _exp_0 then
-        self.headers[k] = v
-      elseif "table" == _exp_0 then
-        old[#old + 1] = v
-        self.headers[k] = old
-      else
-        self.headers[k] = {
-          old,
-          v
-        }
-      end
-    end,
+    add_header = add_header,
     headers = ngx.header
   }
 end
