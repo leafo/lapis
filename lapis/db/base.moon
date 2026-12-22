@@ -94,14 +94,15 @@ build_helpers = (escape_literal, escape_identifier) ->
 
     append_all buffer, "("
 
-    tuples = [{k,v} for k,v in pairs t]
-    for pair in *tuples
-      append_all buffer, escape_identifier(pair[1]), ", "
+    values = {}
+    for k,v in pairs t
+      append_all buffer, escape_identifier(k), ", "
+      values[#values + 1] = v
 
     buffer[#buffer] = ") VALUES ("
 
-    for pair in *tuples
-      append_all buffer, escape_literal(pair[2]), ", "
+    for v in *values
+      append_all buffer, escape_literal(v), ", "
 
     buffer[#buffer] = ")"
 

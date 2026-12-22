@@ -189,27 +189,15 @@ build_helpers = function(escape_literal, escape_identifier)
     local have_buffer = buffer
     buffer = buffer or { }
     append_all(buffer, "(")
-    local tuples
-    do
-      local _accum_0 = { }
-      local _len_0 = 1
-      for k, v in pairs(t) do
-        _accum_0[_len_0] = {
-          k,
-          v
-        }
-        _len_0 = _len_0 + 1
-      end
-      tuples = _accum_0
-    end
-    for _index_0 = 1, #tuples do
-      local pair = tuples[_index_0]
-      append_all(buffer, escape_identifier(pair[1]), ", ")
+    local values = { }
+    for k, v in pairs(t) do
+      append_all(buffer, escape_identifier(k), ", ")
+      values[#values + 1] = v
     end
     buffer[#buffer] = ") VALUES ("
-    for _index_0 = 1, #tuples do
-      local pair = tuples[_index_0]
-      append_all(buffer, escape_literal(pair[2]), ", ")
+    for _index_0 = 1, #values do
+      local v = values[_index_0]
+      append_all(buffer, escape_literal(v), ", ")
     end
     buffer[#buffer] = ")"
     if not (have_buffer) then
