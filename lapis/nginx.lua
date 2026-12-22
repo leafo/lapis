@@ -1,7 +1,7 @@
-local escape_pattern, parse_content_disposition, build_url
+local parse_content_disposition, build_url
 do
   local _obj_0 = require("lapis.util")
-  escape_pattern, parse_content_disposition, build_url = _obj_0.escape_pattern, _obj_0.parse_content_disposition, _obj_0.build_url
+  parse_content_disposition, build_url = _obj_0.parse_content_disposition, _obj_0.build_url
 end
 local run_after_dispatch
 run_after_dispatch = require("lapis.nginx.context").run_after_dispatch
@@ -137,9 +137,9 @@ local ngx_req = {
     end
     content_type = content_type:lower()
     local params
-    if content_type:match(escape_pattern("multipart/form-data")) then
+    if content_type:find("multipart/form-data", 1, true) then
       params = parse_multipart()
-    elseif content_type:match(escape_pattern("application/x-www-form-urlencoded")) then
+    elseif content_type:find("application/x-www-form-urlencoded", 1, true) then
       ngx.req.read_body()
       local args
       do

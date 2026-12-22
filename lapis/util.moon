@@ -40,7 +40,7 @@ escape = do
 ---@return string
 escape_pattern = do
   punct = "[%^$()%.%[%]*+%-?%%]"
-  (str) -> (str\gsub punct, (p) -> "%"..p)
+  (str) -> (str\gsub punct, "%%%0")
 
 ---Convert array of tuples to a table with key-value pairs
 ---@param tbl table[] Array of tuples where each tuple is {key, value}

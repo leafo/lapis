@@ -1,4 +1,4 @@
-import escape_pattern, parse_content_disposition, build_url from require "lapis.util"
+import parse_content_disposition, build_url from require "lapis.util"
 import run_after_dispatch from require "lapis.nginx.context"
 lapis_config = require "lapis.config"
 
@@ -93,9 +93,9 @@ ngx_req = {
     content_type = "" unless type(content_type) == "string"
     content_type = content_type\lower!
 
-    params = if content_type\match escape_pattern "multipart/form-data"
+    params = if content_type\find "multipart/form-data", 1, true
       parse_multipart!
-    elseif content_type\match escape_pattern "application/x-www-form-urlencoded"
+    elseif content_type\find "application/x-www-form-urlencoded", 1, true
       ngx.req.read_body!
 
       args = if max = lapis_config.get!.max_request_args

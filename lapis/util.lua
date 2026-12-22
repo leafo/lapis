@@ -43,9 +43,7 @@ end
 do
   local punct = "[%^$()%.%[%]*+%-?%%]"
   escape_pattern = function(str)
-    return (str:gsub(punct, function(p)
-      return "%" .. p
-    end))
+    return (str:gsub(punct, "%%%0"))
   end
 end
 inject_tuples = function(tbl)

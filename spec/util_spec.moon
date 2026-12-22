@@ -523,6 +523,11 @@ tests = {
   }
 
   {
+    -> util.escape_pattern "^$()%.[]*+-?a1_ "
+    "%^%$%(%)%%%.%[%]%*%+%-%?a1_ "
+  }
+
+  {
     -> util.title_case "hello"
     "Hello"
   }
