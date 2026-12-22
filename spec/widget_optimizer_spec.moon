@@ -12,16 +12,16 @@ load_widget = (body, optimized) ->
   code = "import Widget from require 'lapis.html'\nclass Test extends Widget\n" .. body
   tree = assert parse.string code
 
-  local count, inlined
+  local count, inlined, rewritten, direct
   if optimized
     optimize = require "lapis.moonscript.widget_optimizer"
     if type(optimized) == "table"
       optimize = optimize.configure optimized
 
-    tree, count, inlined = optimize tree
+    tree, count, inlined, rewritten, direct = optimize tree
 
   lua_code = assert compile.tree tree
-  assert(loadstring(lua_code))!, count, inlined
+  assert(loadstring(lua_code))!, count, inlined, rewritten, direct
 
 -- attributes are written in sorted order in these cases so the regular
 -- builder, running with sorted pairs, has the same output
@@ -883,7 +883,7 @@ class Test extends Widget
     tree, lowered, inlined, rewritten = optimize assert parse.string code
     lua_code = assert compile.tree tree
 
-    assert.same 7, rewritten
+    assert.same 8, rewritten
     for call in *{":render_widget(self.child)", ':render("some.module")', ':element("div", self.attrs', ':element("a", {', ":capture(function()", ":write(item.html)", ':build("html_5")'}
       assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
 
@@ -894,9 +894,11 @@ class Test extends Widget
     -- any global that Lua doesn't provide is the name of a tag
     assert lua_code\find("<nobr>any name</nobr>", 1, true), "missing nobr in:\n#{lua_code}"
 
-    -- not a call, and a function with a self of its own
-    for call in *{"self:callback(text)", 'div("another self")'}
-      assert lua_code\find(call, 1, true), "missing #{call} in:\n#{lua_code}"
+    -- a name that isn't called is read from the scope
+    assert lua_code\find("self:callback(_wo_1.scope.text)", 1, true), "missing scope read in:\n#{lua_code}"
+
+    -- a function with a self of its own
+    assert lua_code\find('div("another self")', 1, true), "missing div call in:\n#{lua_code}"
 
   it "captures a function passed to content_for", ->
     Request = require "lapis.request"
@@ -1052,17 +1054,22 @@ class Test extends Widget
     div class: "a", -> text @name
     @tagged "x"
     @guarded "g"
+    @valued "v"
     @untagged!
   guarded: (v) => strong v
   tagged: (v) =>
     li v, tostring 5
     @inner!
   untagged: =>
-    tag = nobr
+    tag = (=> nobr)!
     tag "n"
     @inner!
   inner: => span "i"
-  configured: => text app_name
+  valued: (v) =>
+    tag = @name and em or b
+    @wrap v, :tag, text
+  wrap: (v, opts, write) =>
+    opts.tag -> write v
 ]=]
     optimize = require "lapis.moonscript.widget_optimizer"
     load_code = (transform) ->
@@ -1076,12 +1083,12 @@ class Test extends Widget
     plain = load_code!
     optimized, direct = load_code optimize
 
-    -- not the constructor, and not a method that reads an unknown global
-    assert.same 4, direct
-    assert.same 5, select 2, load_code optimize.configure globals: {"app_name"}
+    -- not the constructor, and not a method with a function inside that has
+    -- a self of its own and reads a global
+    assert.same 6, direct
 
     widget = optimized name: "N"
-    assert.same [[<div class="a">N</div><li>x5</li><span>i</span><strong>g</strong><nobr>n</nobr><span>i</span>]], widget\render_to_string!
+    assert.same [[<div class="a">N</div><li>x5</li><span>i</span><strong>g</strong><em>v</em><nobr>n</nobr><span>i</span>]], widget\render_to_string!
     assert.same plain(name: "N")\render_to_string!, widget\render_to_string!
 
     -- there are no function environments after Lua 5.1
@@ -1109,6 +1116,38 @@ class Test extends Widget
       fn = _G.setfenv (-> text type tostring), { :type }
       assert.same "nil", render_html fn
 
+  it "reads names that aren't called from the scope of the buffer", ->
+    _G.app_label = (s) -> "[#{s}]"
+    finally -> _G.app_label = nil
+
+    body = [[
+  content: =>
+    local assign, fndef, update, foreach, chain
+    strong = em
+    strong "local"
+    code = code
+    {a, :b} = { i, b: u }
+    count = 0
+    count += 1
+    for tag in *{code, a, b}
+      tag count
+    tags = { :s, [q]: "key" }
+    tags.s tags[q]
+    label = app_label
+    text label type missing
+    write = @flag and raw or text
+    write "<br/>"
+    with_default = (tag=sub) -> tag "default"
+    with_default!
+]]
+    plain = load_widget body
+    optimized, _, _, _, direct = load_widget body, true
+    assert.same 1, direct
+
+    expected = [[<em>local</em><code>1</code><i>1</i><u>1</u><s>key</s>[function]<br/><sub>default</sub>]]
+    assert.same expected, plain(flag: true)\render_to_string!
+    assert.same expected, optimized(flag: true)\render_to_string!
+
   it "renders the same when renders are interleaved", ->
     body = [[
   content: =>
@@ -1126,7 +1165,7 @@ class Test extends Widget
       div later
       if @depth
         widget @@ id: "#{@id}.child"
-      tag = nobr
+      tag = (=> nobr)!
       tag "tail #{@id}"
 
   section: (title, fn) =>
@@ -1146,7 +1185,7 @@ class Test extends Widget
     span i
 
   later: =>
-    tag = nobr
+    tag = (=> nobr)!
     -> tag tostring @id
 ]]
 

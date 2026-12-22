@@ -21,6 +21,7 @@
 -- * `td value` checks the type of value at runtime since it could be a table of attributes. A table goes to the regular builder, anything else is written as content
 -- * `element "table", ...` with a literal name is treated like a tag with that name
 -- * `widget Thing!` and other calls left for the builder are called on the buffer directly, `@_buffer\render_widget Thing!`, without looking up the name in the buffer's scope
+-- * plain global references that aren't immediately called have their expressions rewritte, `strong` -> `@_buffer.scope.strong`
 
 -- output differences for optimized widgets:
 -- * attributes are written in source order, instead of the default hash table order
@@ -30,7 +31,7 @@
 --
 -- configuration:
 -- * any global function call is optimized into a tag, unless the name is a Lua global, `ngx`, `jit`, `bit`, or `html_5`. This is the same rule the buffer's scope uses at runtime, but the transformer can't see what globals exist when the widget renders, so other names have to be listed
--- * globals: names of your own global functions. They are called as they are, and a method that uses them can still be marked
+-- * globals: names of your own global functions. They are called as they are, and read as regular globals
 -- * skip: names of builders that are added to the buffer's `builders` table at runtime. They are called with `@_buffer\build "name", ...`, which makes a regular tag when there is no builder with that name. `html_5` is always called this way
 --
 --     require("lapis.moonscript.widget_optimizer").configure globals: {"format_date"}, skip: {"js_if"}
@@ -572,7 +573,7 @@ inlinable = do
 -- that order, an argument is stored in a temporary when evaluating it could
 -- run other code, or when a later argument could change what it evaluates to.
 class Lowering
-  new: (@names, @skip, @builders, @used_names, @allow_inline=true, @allow_guards=true) =>
+  new: (@names, @skip, @builders, @real_globals, @used_names, @allow_inline=true, @allow_guards=true) =>
     @temp_count = 0
     @lowered_count = 0
     @temp_budget = 0
@@ -1078,43 +1079,91 @@ class Lowering
 
     stm
 
-  -- calls that are left for the builder are made on the buffer, so the names
-  -- don't have to be found through the scope of the buffer
+  -- calls that are left for the builder are made on the buffer, and any
+  -- other global that isn't a real one is read from the scope of the buffer,
+  -- so the names don't have to be found through the environment of the
+  -- function
   builder_calls: (fn, buffer) =>
+    scope_name = (node) ->
+      is_node(node, "ref") and @names[node] == "global" and not @real_globals[node[2]]
+
+    local walk
+
+    -- a name is replaced in the node that holds it
+    visit = (node, key) ->
+      child = node[key]
+      if scope_name child
+        pos = child[-1]
+        node[key] = {"chain", {"ref", buffer, [-1]: pos}, {"dot", "scope"}, {"dot", child[2]}, [-1]: pos}
+        @rewritten_count += 1
+        @uses_buffer = true
+      else
+        walk child
+
+    -- a name that is assigned isn't read
+    targets = (names) ->
+      for name in *names
+        walk name if is_node name, "chain"
+
     walk = (node) ->
       return unless type(node) == "table"
 
       switch node[1]
         when "class"
           return
+        when "declare", "declare_with_shadows", "local", "export"
+          -- a list of names
+          return
         when "fndef"
           -- self is another object in there
           return if node[4] == "fat"
+          if type(node[2]) == "table"
+            for arg in *node[2]
+              visit arg, 2 if type(arg) == "table"
+          walk node[5]
+          return
+        when "assign"
+          if type(node[2]) == "table"
+            targets node[2]
+            walk node[3]
+            return
+        when "update"
+          targets {node[2]}
+          visit node, 4
+          return
+        when "foreach"
+          walk node[3]
+          walk node[4]
+          return
+        when "import"
+          visit node, 3
+          return
+        when "chain"
+          ref, call = node[2], node[3]
+          if scope_name ref
+            name = ref[2]
+            pos = node[-1]
+
+            method = if is_node(call, "call") and type(call[2]) == "table"
+              if @builders[name]
+                "build"
+              elseif not @skip[name]
+                BUFFER_METHODS[name] or @element_name(name) and "element"
+
+            node[2] = {"ref", buffer, [-1]: pos}
+            if method
+              unless BUFFER_METHODS[name]
+                table.insert call[2], 1, string_node(name, pos)
+              table.insert node, 3, {"colon", method}
+            else
+              table.insert node, 3, {"dot", "scope"}
+              table.insert node, 4, {"dot", name}
+
+            @rewritten_count += 1
+            @uses_buffer = true
 
       for k, v in pairs node
-        walk v if type(k) == "number" and k > 0
-
-      return unless node[1] == "chain"
-      ref, call = node[2], node[3]
-      return unless is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table"
-
-      name = ref[2]
-      return unless @names[ref] == "global"
-
-      method = if @builders[name]
-        "build"
-      elseif not @skip[name]
-        BUFFER_METHODS[name] or @element_name(name) and "element"
-
-      return unless method
-
-      unless BUFFER_METHODS[name]
-        table.insert call[2], 1, string_node(name, node[-1])
-
-      node[2] = {"ref", buffer, [-1]: node[-1]}
-      table.insert node, 3, {"colon", method}
-      @rewritten_count += 1
-      @uses_buffer = true
+        visit node, k if type(k) == "number" and k > 0
 
     -- default arguments are evaluated before the local exists
     walk fn[5]
@@ -1196,20 +1245,23 @@ direct_methods = (tree, used_names, opts) ->
   count
 
 lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
-  skip = {name, true for name in pairs OTHER_GLOBALS}
+  real_globals = {name, true for name in pairs OTHER_GLOBALS}
   for name in pairs KNOWN_GLOBALS
-    skip[name] = true
+    real_globals[name] = true
 
-  builders = {name, true for name in pairs BUILDERS}
-  if opts and opts.skip
-    for name in *opts.skip
-      builders[name] = true unless skip[name] or BUFFER_METHODS[name]
+  for name in pairs KEYWORD_VALUES
+    real_globals[name] = true
 
   if opts and opts.globals
     for name in *opts.globals
-      skip[name] = true
-      builders[name] = nil
+      real_globals[name] = true
 
+  builders = {name, true for name in pairs BUILDERS when not real_globals[name]}
+  if opts and opts.skip
+    for name in *opts.skip
+      builders[name] = true unless real_globals[name] or BUFFER_METHODS[name]
+
+  skip = {name, true for name in pairs real_globals}
   for name in pairs builders
     skip[name] = true
 
@@ -1218,7 +1270,7 @@ lower_tree = (tree, names, opts, allow_inline, allow_guards) ->
       skip[name] = true
 
   used_names = collect_used_names tree
-  lowering = Lowering names, skip, builders, used_names, allow_inline, allow_guards
+  lowering = Lowering names, skip, builders, real_globals, used_names, allow_inline, allow_guards
 
   for stm in *tree
     if is_node stm, "class"

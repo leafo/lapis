@@ -1601,7 +1601,48 @@ do
       return stm
     end,
     builder_calls = function(self, fn, buffer)
+      local scope_name
+      scope_name = function(node)
+        return is_node(node, "ref") and self.names[node] == "global" and not self.real_globals[node[2]]
+      end
       local walk
+      local visit
+      visit = function(node, key)
+        local child = node[key]
+        if scope_name(child) then
+          local pos = child[-1]
+          node[key] = {
+            "chain",
+            {
+              "ref",
+              buffer,
+              [-1] = pos
+            },
+            {
+              "dot",
+              "scope"
+            },
+            {
+              "dot",
+              child[2]
+            },
+            [-1] = pos
+          }
+          self.rewritten_count = self.rewritten_count + 1
+          self.uses_buffer = true
+        else
+          return walk(child)
+        end
+      end
+      local targets
+      targets = function(names)
+        for _index_0 = 1, #names do
+          local name = names[_index_0]
+          if is_node(name, "chain") then
+            walk(name)
+          end
+        end
+      end
       walk = function(node)
         if not (type(node) == "table") then
           return 
@@ -1609,50 +1650,87 @@ do
         local _exp_0 = node[1]
         if "class" == _exp_0 then
           return 
+        elseif "declare" == _exp_0 or "declare_with_shadows" == _exp_0 or "local" == _exp_0 or "export" == _exp_0 then
+          return 
         elseif "fndef" == _exp_0 then
           if node[4] == "fat" then
             return 
           end
+          if type(node[2]) == "table" then
+            local _list_0 = node[2]
+            for _index_0 = 1, #_list_0 do
+              local arg = _list_0[_index_0]
+              if type(arg) == "table" then
+                visit(arg, 2)
+              end
+            end
+          end
+          walk(node[5])
+          return 
+        elseif "assign" == _exp_0 then
+          if type(node[2]) == "table" then
+            targets(node[2])
+            walk(node[3])
+            return 
+          end
+        elseif "update" == _exp_0 then
+          targets({
+            node[2]
+          })
+          visit(node, 4)
+          return 
+        elseif "foreach" == _exp_0 then
+          walk(node[3])
+          walk(node[4])
+          return 
+        elseif "import" == _exp_0 then
+          visit(node, 3)
+          return 
+        elseif "chain" == _exp_0 then
+          local ref, call = node[2], node[3]
+          if scope_name(ref) then
+            local name = ref[2]
+            local pos = node[-1]
+            local method
+            if is_node(call, "call") and type(call[2]) == "table" then
+              if self.builders[name] then
+                method = "build"
+              elseif not self.skip[name] then
+                method = BUFFER_METHODS[name] or self:element_name(name) and "element"
+              end
+            end
+            node[2] = {
+              "ref",
+              buffer,
+              [-1] = pos
+            }
+            if method then
+              if not (BUFFER_METHODS[name]) then
+                table.insert(call[2], 1, string_node(name, pos))
+              end
+              table.insert(node, 3, {
+                "colon",
+                method
+              })
+            else
+              table.insert(node, 3, {
+                "dot",
+                "scope"
+              })
+              table.insert(node, 4, {
+                "dot",
+                name
+              })
+            end
+            self.rewritten_count = self.rewritten_count + 1
+            self.uses_buffer = true
+          end
         end
         for k, v in pairs(node) do
           if type(k) == "number" and k > 0 then
-            walk(v)
+            visit(node, k)
           end
         end
-        if not (node[1] == "chain") then
-          return 
-        end
-        local ref, call = node[2], node[3]
-        if not (is_node(ref, "ref") and is_node(call, "call") and type(call[2]) == "table") then
-          return 
-        end
-        local name = ref[2]
-        if not (self.names[ref] == "global") then
-          return 
-        end
-        local method
-        if self.builders[name] then
-          method = "build"
-        elseif not self.skip[name] then
-          method = BUFFER_METHODS[name] or self:element_name(name) and "element"
-        end
-        if not (method) then
-          return 
-        end
-        if not (BUFFER_METHODS[name]) then
-          table.insert(call[2], 1, string_node(name, node[-1]))
-        end
-        node[2] = {
-          "ref",
-          buffer,
-          [-1] = node[-1]
-        }
-        table.insert(node, 3, {
-          "colon",
-          method
-        })
-        self.rewritten_count = self.rewritten_count + 1
-        self.uses_buffer = true
       end
       return walk(fn[5])
     end,
@@ -1730,14 +1808,14 @@ do
   }
   _base_0.__index = _base_0
   _class_0 = setmetatable({
-    __init = function(self, names, skip, builders, used_names, allow_inline, allow_guards)
+    __init = function(self, names, skip, builders, real_globals, used_names, allow_inline, allow_guards)
       if allow_inline == nil then
         allow_inline = true
       end
       if allow_guards == nil then
         allow_guards = true
       end
-      self.names, self.skip, self.builders, self.used_names, self.allow_inline, self.allow_guards = names, skip, builders, used_names, allow_inline, allow_guards
+      self.names, self.skip, self.builders, self.real_globals, self.used_names, self.allow_inline, self.allow_guards = names, skip, builders, real_globals, used_names, allow_inline, allow_guards
       self.temp_count = 0
       self.lowered_count = 0
       self.temp_budget = 0
@@ -1909,22 +1987,34 @@ direct_methods = function(tree, used_names, opts)
 end
 local lower_tree
 lower_tree = function(tree, names, opts, allow_inline, allow_guards)
-  local skip
+  local real_globals
   do
     local _tbl_0 = { }
     for name in pairs(OTHER_GLOBALS) do
       _tbl_0[name] = true
     end
-    skip = _tbl_0
+    real_globals = _tbl_0
   end
   for name in pairs(KNOWN_GLOBALS) do
-    skip[name] = true
+    real_globals[name] = true
+  end
+  for name in pairs(KEYWORD_VALUES) do
+    real_globals[name] = true
+  end
+  if opts and opts.globals then
+    local _list_0 = opts.globals
+    for _index_0 = 1, #_list_0 do
+      local name = _list_0[_index_0]
+      real_globals[name] = true
+    end
   end
   local builders
   do
     local _tbl_0 = { }
     for name in pairs(BUILDERS) do
-      _tbl_0[name] = true
+      if not real_globals[name] then
+        _tbl_0[name] = true
+      end
     end
     builders = _tbl_0
   end
@@ -1932,18 +2022,18 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
     local _list_0 = opts.skip
     for _index_0 = 1, #_list_0 do
       local name = _list_0[_index_0]
-      if not (skip[name] or BUFFER_METHODS[name]) then
+      if not (real_globals[name] or BUFFER_METHODS[name]) then
         builders[name] = true
       end
     end
   end
-  if opts and opts.globals then
-    local _list_0 = opts.globals
-    for _index_0 = 1, #_list_0 do
-      local name = _list_0[_index_0]
-      skip[name] = true
-      builders[name] = nil
+  local skip
+  do
+    local _tbl_0 = { }
+    for name in pairs(real_globals) do
+      _tbl_0[name] = true
     end
+    skip = _tbl_0
   end
   for name in pairs(builders) do
     skip[name] = true
@@ -1956,7 +2046,7 @@ lower_tree = function(tree, names, opts, allow_inline, allow_guards)
     end
   end
   local used_names = collect_used_names(tree)
-  local lowering = Lowering(names, skip, builders, used_names, allow_inline, allow_guards)
+  local lowering = Lowering(names, skip, builders, real_globals, used_names, allow_inline, allow_guards)
   for _index_0 = 1, #tree do
     local stm = tree[_index_0]
     if is_node(stm, "class") then
