@@ -67,29 +67,35 @@ query = do
 db_connection = (db, pgmoon, success, connect_err) ->
   -- this is designed to be overwritten to add logging on new db connections
 
-request = (r) ->
-  l = config.logging
-  return unless l and l.requests
+request = do
+  make_tpl = (status_color) ->
+    colors "[%{#{status_color}}%s%{reset}] %{bright}%{cyan}%s%{reset} - %s"
 
-  import req, res from r
+  tpl_success = make_tpl "green"
+  tpl_error = make_tpl "red"
+  tpl_other = make_tpl "yellow"
 
-  status = if res.statusline
-    res.statusline\match " (%d+) "
-  else
-    res.status or "200"
+  (r) ->
+    l = config.logging
+    return unless l and l.requests
 
-  status = tostring status
-  status_color = if status\match "^2"
-    "green"
-  elseif status\match "^5"
-    "red"
-  else
-    "yellow"
+    import req, res from r
 
-  t = "[%{#{status_color}}%s%{reset}] %{bright}%{cyan}%s%{reset} - %s"
+    status = if res.statusline
+      res.statusline\match " (%d+) "
+    else
+      res.status or "200"
 
-  cmd = "#{req.method} #{req.request_uri}"
-  _print colors(t)\format status, cmd, flatten_params r.url_params
+    status = tostring status
+    log_tpl = if status\match "^2"
+      tpl_success
+    elseif status\match "^5"
+      tpl_error
+    else
+      tpl_other
+
+    cmd = "#{req.method} #{req.request_uri}"
+    _print log_tpl\format status, cmd, flatten_params r.url_params
 
 migration = do
   log_tpl = colors("%{bright}%{yellow}Migrating: %{reset}%{green}%s%{reset}")

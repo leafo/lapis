@@ -85,31 +85,39 @@ do
   end
 end
 db_connection = function(db, pgmoon, success, connect_err) end
-request = function(r)
-  local l = config.logging
-  if not (l and l.requests) then
-    return 
+do
+  local make_tpl
+  make_tpl = function(status_color)
+    return colors("[%{" .. tostring(status_color) .. "}%s%{reset}] %{bright}%{cyan}%s%{reset} - %s")
   end
-  local req, res
-  req, res = r.req, r.res
-  local status
-  if res.statusline then
-    status = res.statusline:match(" (%d+) ")
-  else
-    status = res.status or "200"
+  local tpl_success = make_tpl("green")
+  local tpl_error = make_tpl("red")
+  local tpl_other = make_tpl("yellow")
+  request = function(r)
+    local l = config.logging
+    if not (l and l.requests) then
+      return 
+    end
+    local req, res
+    req, res = r.req, r.res
+    local status
+    if res.statusline then
+      status = res.statusline:match(" (%d+) ")
+    else
+      status = res.status or "200"
+    end
+    status = tostring(status)
+    local log_tpl
+    if status:match("^2") then
+      log_tpl = tpl_success
+    elseif status:match("^5") then
+      log_tpl = tpl_error
+    else
+      log_tpl = tpl_other
+    end
+    local cmd = tostring(req.method) .. " " .. tostring(req.request_uri)
+    return _print(log_tpl:format(status, cmd, flatten_params(r.url_params)))
   end
-  status = tostring(status)
-  local status_color
-  if status:match("^2") then
-    status_color = "green"
-  elseif status:match("^5") then
-    status_color = "red"
-  else
-    status_color = "yellow"
-  end
-  local t = "[%{" .. tostring(status_color) .. "}%s%{reset}] %{bright}%{cyan}%s%{reset} - %s"
-  local cmd = tostring(req.method) .. " " .. tostring(req.request_uri)
-  return _print(colors(t):format(status, cmd, flatten_params(r.url_params)))
 end
 do
   local log_tpl = colors("%{bright}%{yellow}Migrating: %{reset}%{green}%s%{reset}")
