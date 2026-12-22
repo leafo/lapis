@@ -166,6 +166,9 @@ replace_process = function(cmd)
   if running_in_test() then
     return nil, "can't replace process in test suite"
   end
+  if os.getenv("LAPIS_NO_EXEC") == "1" then
+    return nil, "process replacement disabled by LAPIS_NO_EXEC"
+  end
   local shell = "/bin/sh"
   local shell_args = {
     "-c",

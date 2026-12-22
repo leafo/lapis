@@ -102,6 +102,7 @@ package_searchpath = package.searchpath or (name, path) ->
 replace_process = (cmd) ->
   import running_in_test from require "lapis.spec"
   return nil, "can't replace process in test suite" if running_in_test!
+  return nil, "process replacement disabled by LAPIS_NO_EXEC" if os.getenv("LAPIS_NO_EXEC") == "1"
 
   -- the same shell that os.execute uses
   shell = "/bin/sh"

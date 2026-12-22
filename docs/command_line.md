@@ -164,6 +164,8 @@ the process it started:
 $ luarocks install luaposix
 ```
 
+Set `LAPIS_NO_EXEC=1` to keep `lapis` running as the parent process and
+start nginx as a child, even when process replacement is available.
 
 #### Cqueues Server
 
@@ -401,7 +403,8 @@ of other installed versions. The `ngx` object is still a stub, so libraries that
 need the real one, like `resty.core` and `resty.lock`, are not available. This
 option requires Lapis to be installed for Lua 5.1 or LuaJIT. LuaJIT is located
 from the OpenResty installation, which can be set with the `LAPIS_OPENRESTY`
-environment variable.
+environment variable. Set `LAPIS_NO_EXEC=1` to run LuaJIT as a child process
+instead of replacing the `lapis` process.
 
 This command will execute the request in either the default environment or the
 specified one. This is important to note if your request makes changes to the

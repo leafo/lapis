@@ -608,12 +608,20 @@ describe "lapis.cmd.util", ->
       }, " "
 
       -- the interpreter is located first since setup may change PATH
-      command = "lua_bin=$(command -v '#{shell_escape interpreter}'); #{setup} exec \"$lua_bin\" -e '#{shell_escape code}'"
+      command = "lua_bin=$(command -v '#{shell_escape interpreter}'); unset LAPIS_NO_EXEC; #{setup} exec \"$lua_bin\" -e '#{shell_escape code}'"
       handle = io.popen "/bin/sh -c '#{shell_escape command}' 2>&1; echo $?"
       with handle\read "*a"
         handle\close!
 
     can_replace = jit or pcall require, "posix.unistd"
+
+    it "skips process replacement without warning when LAPIS_NO_EXEC=1", ->
+      output = run_lua [[
+        local _, err = require("lapis.cmd.util").replace_process("echo replaced")
+        print(err)
+      ]], "export LAPIS_NO_EXEC=1;"
+
+      assert.same "process replacement disabled by LAPIS_NO_EXEC\n0\n", output
 
     it "runs command with same process id and exit status", ->
       return pending "requires LuaJIT or luaposix" unless can_replace
