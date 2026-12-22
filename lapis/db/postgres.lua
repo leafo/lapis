@@ -26,10 +26,16 @@ array = function(t)
   return PostgresArray(t)
 end
 local is_array
-is_array = function(v)
-  local PostgresArray
-  PostgresArray = require("pgmoon.arrays").PostgresArray
-  return getmetatable(v) == PostgresArray.__base
+do
+  local array_mt
+  is_array = function(v)
+    if not (array_mt) then
+      local PostgresArray
+      PostgresArray = require("pgmoon.arrays").PostgresArray
+      array_mt = PostgresArray.__base
+    end
+    return getmetatable(v) == array_mt
+  end
 end
 local _is_encodable
 _is_encodable = function(item)
