@@ -325,6 +325,7 @@ COMMANDS = {
         \argument "path", "Path to request, may include query parameters (eg. /)"
         \option("--app-module --app-class", "Override default app module name")
         \option("--helper", "Module name to require before loading app")
+        \flag("--luajit", "Run with the LuaJIT bundled with OpenResty instead of the current Lua")
 
         \group("Request control"
           \option("--method", "HTTP method")\choices({"GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"})\default "GET"
@@ -663,11 +664,74 @@ class CommandRunner
     -- re-run parse to trigger the original error message
     parser\parse args
 
-  execute: (args) =>
-    args = @parse_args args
+  -- build the shell command that runs the lapis command specified by args with
+  -- another Lua binary, using the module search paths of the current process
+  build_luajit_command: (luajit, openresty_root, args) =>
+    import shell_escape from require "lapis.cmd.path"
+
+    -- these match the default search order compiled into OpenResty's nginx
+    lib_dirs = [@path.join openresty_root, dir for dir in *{"site/lualib", "lualib"}]
+    search_path = {}
+    for ext in *{"ljbc", "lua"}
+      for dir in *lib_dirs
+        table.insert search_path, "#{dir}/?.#{ext}"
+        table.insert search_path, "#{dir}/?/init.#{ext}"
+    table.insert search_path, package.path
+
+    search_cpath = ["#{dir}/?.so" for dir in *lib_dirs]
+    table.insert search_cpath, package.cpath
+
+    quoted_args = [("%q")\format tostring arg for arg in *args]
+
+    code = table.concat {
+      ("package.path = %q")\format table.concat search_path, ";"
+      ("package.cpath = %q")\format table.concat search_cpath, ";"
+      -- marks the process as the child, so it runs the command itself
+      'package.loaded["lapis.cmd.luajit_child"] = true'
+      "require('lapis.cmd.actions').execute({#{table.concat quoted_args, ", "}})"
+    }, " "
+
+    "'#{shell_escape luajit}' -e '#{shell_escape code}'"
+
+  execute_with_luajit: (args) =>
+    -- LuaJIT can only load C modules that are built for Lua 5.1
+    unless _VERSION == "Lua 5.1"
+      @fail_with_message "--luajit requires lapis to be installed for Lua 5.1 or LuaJIT (currently running #{_VERSION})"
+
+    import find_luajit from require "lapis.cmd.nginx"
+    luajit, root = find_luajit!
+    unless luajit
+      @fail_with_message root
+
+    status, exit_type, exit_code = os.execute @build_luajit_command luajit, root, args
+
+    -- os.execute returns the exit status in Lua 5.1, and a success boolean when
+    -- LuaJIT is built with 5.2 compatibility
+    return if status == true or status == 0
+
+    -- lapis prints its own error when it exits with 1. Any other status means
+    -- that the process crashed or couldn't be started
+    if status == 256 or exit_type == "exit" and exit_code == 1
+      import running_in_test from require "lapis.spec"
+      error "LuaJIT process failed" if running_in_test!
+      os.exit 1
+
+    reason = if exit_type
+      "#{exit_type} #{exit_code}"
+    else
+      "status #{status}"
+
+    @fail_with_message "LuaJIT process crashed or could not be started (#{reason})"
+
+  execute: (input_args) =>
+    args = @parse_args input_args
     action = @get_command args.command
 
     assert action, "Failed to find command: #{args.command}"
+
+    -- this happens before --dir is applied since the child process also applies it
+    if args.luajit and not package.loaded["lapis.cmd.luajit_child"]
+      return @execute_with_luajit input_args
 
     if args.dir
       lfs = require "lfs"

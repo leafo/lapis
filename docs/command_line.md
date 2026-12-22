@@ -328,7 +328,7 @@ $ lapis exec 'print(ngx.shared.page_cache:get("hello"))'
 ### `lapis simulate`
 
     Usage: lapis simulate [-h] [--app-module <app_module>]
-           [--helper <helper>]
+           [--helper <helper>] [--luajit]
            [--method {GET,POST,PUT,DELETE,OPTIONS,HEAD,PATCH}]
            [--body <body>] [--form <form>] [--header <header>]
            [--host <host>] [--scheme <scheme>] [--json] [--csrf]
@@ -362,6 +362,7 @@ $ lapis exec 'print(ngx.shared.page_cache:get("hello"))'
         --app-class <app_module>
                              Override default app module name
        --helper <helper>     Module name to require before loading app
+       --luajit              Run with the LuaJIT bundled with OpenResty instead of the current Lua
 
 
 
@@ -373,11 +374,23 @@ lapis simulate /
 
 # Request the login page with form data in a POST request, output response as JSON
 lapis simulate /login --csrf --print-json -F username=bart -F password=cool
+
+# Request the root page using OpenResty's LuaJIT
+lapis simulate --luajit /
 ```
 
 This command will load up your application in the current Lua run time, stub a
 request object, and simulate a HTTP request to your application. (The request
 is stubbed as if requested through the OpenResty server)
+
+Use `--luajit` to run the command with the LuaJIT that is bundled with
+OpenResty, so that your code runs with the same Lua implementation that it uses
+on the server. Modules that ship with OpenResty, like `cjson`, are loaded ahead
+of other installed versions. The `ngx` object is still a stub, so libraries that
+need the real one, like `resty.core` and `resty.lock`, are not available. This
+option requires Lapis to be installed for Lua 5.1 or LuaJIT. LuaJIT is located
+from the OpenResty installation, which can be set with the `LAPIS_OPENRESTY`
+environment variable.
 
 This command will execute the request in either the default environment or the
 specified one. This is important to note if your request makes changes to the

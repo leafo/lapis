@@ -273,6 +273,101 @@ describe "lapis.cmd.actions.execute", ->
         "app.lua", "config.lua", "mime.types", "models.lua", "nginx.conf", "nginx.conf.compiled"
       }
 
+  describe "simulate --luajit", ->
+    local snapshot, old_version
+
+    before_each ->
+      snapshot = assert\snapshot!
+      old_version = _G._VERSION
+
+    after_each ->
+      snapshot\revert!
+      _G._VERSION = old_version
+
+    -- run the generated command, returning everything it writes
+    run_command = (luajit, root, args) ->
+      handle = io.popen cmd.command_runner\build_luajit_command(luajit, root, args) .. " 2>&1"
+      with handle\read "*a"
+        handle\close!
+
+    it "runs original arguments in child process without applying --dir", ->
+      _G._VERSION = "Lua 5.1"
+      stub(nginx, "find_luajit").returns "/openresty/luajit/bin/luajit", "/openresty/"
+      stub(os, "execute").returns 0
+
+      cmd.execute { "--dir", "some_dir", "simulate", "--luajit", "/it's" }
+
+      assert.stub(os.execute).was.called 1
+      command = os.execute.calls[1].vals[1]
+
+      assert.same 1, (command\find "'/openresty/luajit/bin/luajit' -e '", 1, true)
+      assert.truthy command\find 'package.path = "/openresty/site/lualib/?.ljbc;', 1, true
+      assert.truthy command\find ";/openresty/site/lualib/?.lua;/openresty/site/lualib/?/init.lua;/openresty/lualib/?.lua;/openresty/lualib/?/init.lua;", 1, true
+      assert.truthy command\find 'package.cpath = "/openresty/site/lualib/?.so;/openresty/lualib/?.so;', 1, true
+      assert.truthy command\find 'package.loaded["lapis.cmd.luajit_child"] = true', 1, true
+      assert.truthy command\find [[execute({"--dir", "some_dir", "simulate", "--luajit", "/it'\''s"})]], 1, true
+
+    it "fails when child process fails", ->
+      _G._VERSION = "Lua 5.1"
+      stub(nginx, "find_luajit").returns "/openresty/luajit/bin/luajit", "/openresty/"
+      stub(os, "execute").returns 256
+
+      assert.has_error (-> cmd.execute { "simulate", "--luajit", "/" }), "LuaJIT process failed"
+
+    it "reports status when child process crashes", ->
+      _G._VERSION = "Lua 5.1"
+      stub(nginx, "find_luajit").returns "/openresty/luajit/bin/luajit", "/openresty/"
+
+      stub(os, "execute").returns 139
+      assert.has_error (-> cmd.execute { "simulate", "--luajit", "/" }), "Aborting: LuaJIT process crashed or could not be started (status 139)"
+
+      os.execute\revert!
+      stub(os, "execute").returns nil, "signal", 11
+      assert.has_error (-> cmd.execute { "simulate", "--luajit", "/" }), "Aborting: LuaJIT process crashed or could not be started (signal 11)"
+
+    it "fails when LuaJIT can't be found", ->
+      _G._VERSION = "Lua 5.1"
+      stub(nginx, "find_luajit").returns nil, "can't find LuaJIT"
+      stub os, "execute"
+
+      assert.has_error (-> cmd.execute { "simulate", "--luajit", "/" }), "Aborting: can't find LuaJIT"
+      assert.stub(os.execute).was_not.called!
+
+    it "fails when running with incompatible Lua version", ->
+      _G._VERSION = "Lua 5.3"
+      stub os, "execute"
+
+      success, err = pcall -> cmd.execute { "simulate", "--luajit", "/" }
+      assert.falsy success
+      assert.truthy err\find "currently running Lua 5.3", 1, true
+      assert.stub(os.execute).was_not.called!
+
+    it "runs request with OpenResty's LuaJIT", ->
+      return pending "requires Lua 5.1" unless _VERSION == "Lua 5.1"
+
+      luajit, root = nginx.find_luajit!
+      return pending "requires OpenResty: #{root}" unless luajit
+
+      cmd.command_runner.path.write_file "app.lua", [[
+        local lapis = require("lapis")
+        local app = lapis.Application()
+        app:match("/", function(self)
+          return { layout = false, "version:" .. jit.version .. " param:" .. self.params.name }
+        end)
+        return app
+      ]]
+
+      cmd.command_runner.path.write_file "config.lua", [[
+        require("lapis.config")("development", { server = "nginx" })
+      ]]
+
+      -- the child process should load lapis from this checkout
+      package.path = "#{old_dir}/?.lua;#{package.path}"
+
+      output = run_command luajit, root, { "simulate", "--luajit", "/?name=it's" }
+      assert.truthy output\find("version:LuaJIT", 1, true), output
+      assert.truthy output\find("param:it's", 1, true), output
+
   describe "generate", ->
     it "lapis generate model things", ->
       cmd.execute { "generate", "model", "things" }

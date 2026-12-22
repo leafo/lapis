@@ -151,6 +151,25 @@ do
         return path
       end
     end,
+    find_luajit = function(self)
+      local nginx = self:find_nginx()
+      if not (nginx) then
+        return nil, "can't find OpenResty installation"
+      end
+      local handle = io.popen(tostring(nginx) .. " -V 2>&1")
+      local out = handle:read("*a")
+      handle:close()
+      local prefix = out:match("%-%-prefix=([^%s']+)")
+      if not (prefix) then
+        return nil, "can't determine OpenResty prefix from `" .. tostring(nginx) .. " -V`"
+      end
+      local root = path.up(prefix) or ""
+      local luajit = path.join(root, "luajit/bin/luajit")
+      if not (path.exists(luajit)) then
+        return nil, "can't find OpenResty's LuaJIT, tried: " .. tostring(luajit)
+      end
+      return luajit, root
+    end,
     attach_server = function(self, environment, env_overrides)
       assert(not self.current_server, "a server is already attached (did you forget to detach?)")
       local server = self:AttachedServer()
@@ -268,6 +287,13 @@ return {
   find_nginx = (function()
     local _base_0 = runner
     local _fn_0 = _base_0.find_nginx
+    return function(...)
+      return _fn_0(_base_0, ...)
+    end
+  end)(),
+  find_luajit = (function()
+    local _base_0 = runner
+    local _fn_0 = _base_0.find_luajit
     return function(...)
       return _fn_0(_base_0, ...)
     end

@@ -370,6 +370,7 @@ local COMMANDS = {
         _with_0:argument("path", "Path to request, may include query parameters (eg. /)")
         _with_0:option("--app-module --app-class", "Override default app module name")
         _with_0:option("--helper", "Module name to require before loading app")
+        _with_0:flag("--luajit", "Run with the LuaJIT bundled with OpenResty instead of the current Lua")
         _with_0:group("Request control", _with_0:option("--method", "HTTP method"):choices({
           "GET",
           "POST",
@@ -774,10 +775,106 @@ do
       end
       return parser:parse(args)
     end,
-    execute = function(self, args)
-      args = self:parse_args(args)
+    build_luajit_command = function(self, luajit, openresty_root, args)
+      local shell_escape
+      shell_escape = require("lapis.cmd.path").shell_escape
+      local lib_dirs
+      do
+        local _accum_0 = { }
+        local _len_0 = 1
+        local _list_0 = {
+          "site/lualib",
+          "lualib"
+        }
+        for _index_0 = 1, #_list_0 do
+          local dir = _list_0[_index_0]
+          _accum_0[_len_0] = self.path.join(openresty_root, dir)
+          _len_0 = _len_0 + 1
+        end
+        lib_dirs = _accum_0
+      end
+      local search_path = { }
+      local _list_0 = {
+        "ljbc",
+        "lua"
+      }
+      for _index_0 = 1, #_list_0 do
+        local ext = _list_0[_index_0]
+        for _index_1 = 1, #lib_dirs do
+          local dir = lib_dirs[_index_1]
+          table.insert(search_path, tostring(dir) .. "/?." .. tostring(ext))
+          table.insert(search_path, tostring(dir) .. "/?/init." .. tostring(ext))
+        end
+      end
+      table.insert(search_path, package.path)
+      local search_cpath
+      do
+        local _accum_0 = { }
+        local _len_0 = 1
+        for _index_0 = 1, #lib_dirs do
+          local dir = lib_dirs[_index_0]
+          _accum_0[_len_0] = tostring(dir) .. "/?.so"
+          _len_0 = _len_0 + 1
+        end
+        search_cpath = _accum_0
+      end
+      table.insert(search_cpath, package.cpath)
+      local quoted_args
+      do
+        local _accum_0 = { }
+        local _len_0 = 1
+        for _index_0 = 1, #args do
+          local arg = args[_index_0]
+          _accum_0[_len_0] = ("%q"):format(tostring(arg))
+          _len_0 = _len_0 + 1
+        end
+        quoted_args = _accum_0
+      end
+      local code = table.concat({
+        ("package.path = %q"):format(table.concat(search_path, ";")),
+        ("package.cpath = %q"):format(table.concat(search_cpath, ";")),
+        'package.loaded["lapis.cmd.luajit_child"] = true',
+        "require('lapis.cmd.actions').execute({" .. tostring(table.concat(quoted_args, ", ")) .. "})"
+      }, " ")
+      return "'" .. tostring(shell_escape(luajit)) .. "' -e '" .. tostring(shell_escape(code)) .. "'"
+    end,
+    execute_with_luajit = function(self, args)
+      if not (_VERSION == "Lua 5.1") then
+        self:fail_with_message("--luajit requires lapis to be installed for Lua 5.1 or LuaJIT (currently running " .. tostring(_VERSION) .. ")")
+      end
+      local find_luajit
+      find_luajit = require("lapis.cmd.nginx").find_luajit
+      local luajit, root = find_luajit()
+      if not (luajit) then
+        self:fail_with_message(root)
+      end
+      local status, exit_type, exit_code = os.execute(self:build_luajit_command(luajit, root, args))
+      if status == true or status == 0 then
+        return 
+      end
+      if status == 256 or exit_type == "exit" and exit_code == 1 then
+        local running_in_test
+        running_in_test = require("lapis.spec").running_in_test
+        if running_in_test() then
+          error("LuaJIT process failed")
+        end
+        os.exit(1)
+      end
+      local reason
+      if exit_type then
+        reason = tostring(exit_type) .. " " .. tostring(exit_code)
+      else
+        reason = "status " .. tostring(status)
+      end
+      return self:fail_with_message("LuaJIT process crashed or could not be started (" .. tostring(reason) .. ")")
+    end,
+    execute = function(self, input_args)
+      local args = self:parse_args(input_args)
       local action = self:get_command(args.command)
       assert(action, "Failed to find command: " .. tostring(args.command))
+      if args.luajit and not package.loaded["lapis.cmd.luajit_child"] then
+        return self:execute_with_luajit(input_args)
+      end
       if args.dir then
         local lfs = require("lfs")
         lfs.chdir(args.dir)

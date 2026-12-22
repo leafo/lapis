@@ -138,6 +138,28 @@ class NginxRunner
     if matched
       return path
 
+  -- find the LuaJIT binary bundled with OpenResty
+  -- returns the path to the binary and the OpenResty root directory, or nil and
+  -- an error message
+  find_luajit: =>
+    nginx = @find_nginx!
+    return nil, "can't find OpenResty installation" unless nginx
+
+    handle = io.popen "#{nginx} -V 2>&1"
+    out = handle\read "*a"
+    handle\close!
+
+    prefix = out\match "%-%-prefix=([^%s']+)"
+    return nil, "can't determine OpenResty prefix from `#{nginx} -V`" unless prefix
+
+    root = path.up(prefix) or ""
+    luajit = path.join root, "luajit/bin/luajit"
+
+    unless path.exists luajit
+      return nil, "can't find OpenResty's LuaJIT, tried: #{luajit}"
+
+    luajit, root
+
   attach_server: (environment, env_overrides) =>
     assert not @current_server, "a server is already attached (did you forget to detach?)"
 
@@ -186,6 +208,7 @@ compiler = NginxRunner.ConfigCompiler!
 
   start_nginx: runner\start_nginx
   find_nginx: runner\find_nginx
+  find_luajit: runner\find_luajit
   test_config: runner\test_config
 
   write_config_for: runner\write_config_for
