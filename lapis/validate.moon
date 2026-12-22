@@ -17,10 +17,12 @@ validate_functions = {
     type(input) == "table" and input.filename != "" and input.content != "", "Missing file"
 
   min_length: (input, len) ->
-    #tostring(input or "") >= len, "%s must be at least #{len} chars"
+    return true if #tostring(input or "") >= len
+    false, "%s must be at least #{len} chars"
 
   max_length: (input, len) ->
-    #tostring(input or "") <= len, "%s must be at most #{len} chars"
+    return true if #tostring(input or "") <= len
+    false, "%s must be at most #{len} chars"
 
   is_file: (input) ->
     type(input) == "table" and input.filename != "" and input.content != "", "Missing file"

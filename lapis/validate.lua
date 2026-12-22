@@ -10,10 +10,16 @@ local validate_functions = {
     return type(input) == "table" and input.filename ~= "" and input.content ~= "", "Missing file"
   end,
   min_length = function(input, len)
-    return #tostring(input or "") >= len, "%s must be at least " .. tostring(len) .. " chars"
+    if #tostring(input or "") >= len then
+      return true
+    end
+    return false, "%s must be at least " .. tostring(len) .. " chars"
   end,
   max_length = function(input, len)
-    return #tostring(input or "") <= len, "%s must be at most " .. tostring(len) .. " chars"
+    if #tostring(input or "") <= len then
+      return true
+    end
+    return false, "%s must be at most " .. tostring(len) .. " chars"
   end,
   is_file = function(input)
     return type(input) == "table" and input.filename ~= "" and input.content ~= "", "Missing file"
