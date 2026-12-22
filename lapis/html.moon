@@ -196,7 +196,7 @@ _mark_direct = do
 
     setfenv fn, direct_env
 
--- the globals of Lua 5.1, and globals that only some runtimes have. The scope
+-- the globals of Lua, and globals that only some runtimes have. The scope
 -- of a buffer doesn't make an element for one that's missing, `element "ngx"`
 -- writes a tag with that name
 RESERVED_NAMES = {name, true for name in *{
@@ -205,6 +205,9 @@ RESERVED_NAMES = {name, true for name in *{
   "pcall", "print", "rawequal", "rawget", "rawset", "require", "select"
   "setmetatable", "string", "table", "tonumber", "tostring", "type", "unpack"
   "xpcall"
+
+  "getfenv", "setfenv", "load", "loadstring", "loadfile", "dofile", "module"
+  "newproxy", "gcinfo", "rawlen"
 
   "ngx", "jit", "bit"
 }}

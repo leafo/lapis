@@ -561,7 +561,7 @@ describe "lapis.moonscript.widget_optimizer", ->
     body = [[
   content: =>
     app_fn "z"
-    loadstring "return 1"
+    loadfile "missing.lua"
     div "y"
 ]]
     _G.app_fn = (v) -> "not an element"
@@ -1096,20 +1096,24 @@ class Test extends Widget
       assert.true widget.seen
 
   it "doesn't make an element for a reserved global that is missing", ->
-    before = _G.ngx
+    before, before_gcinfo = _G.ngx, _G.gcinfo
     _G.ngx = nil
-    finally -> _G.ngx = before
+    _G.gcinfo = nil
+    finally ->
+      _G.ngx = before
+      _G.gcinfo = before_gcinfo
 
     body = [[
   content: =>
     text type ngx
+    text type gcinfo
     element "ngx", "x"
 ]]
     plain = load_widget body
     optimized = load_widget body, true
 
-    assert.same "nil<ngx>x</ngx>", plain!\render_to_string!
-    assert.same "nil<ngx>x</ngx>", optimized!\render_to_string!
+    assert.same "nilnil<ngx>x</ngx>", plain!\render_to_string!
+    assert.same "nilnil<ngx>x</ngx>", optimized!\render_to_string!
 
     if _G.setfenv
       import render_html from require "lapis.html"

@@ -69,7 +69,16 @@ local KEYWORD_VALUES = {
   ["false"] = true,
   ["nil"] = true
 }
-local KNOWN_GLOBALS = RESERVED_NAMES
+local KNOWN_GLOBALS
+do
+  local _tbl_0 = { }
+  for name in pairs(RESERVED_NAMES) do
+    if not OTHER_GLOBALS[name] then
+      _tbl_0[name] = true
+    end
+  end
+  KNOWN_GLOBALS = _tbl_0
+end
 local copy_tree
 copy_tree = function(node, origin)
   if not (type(node) == "table") then

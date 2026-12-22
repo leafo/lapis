@@ -91,8 +91,8 @@ KEYWORD_VALUES = { true: true, false: true, nil: true }
 
 -- a method that reads no other global is called without the scope of the
 -- buffer for an environment. These are the names that the scope of a buffer
--- never makes an element for
-KNOWN_GLOBALS = RESERVED_NAMES
+-- never makes an element for, except the ones in OTHER_GLOBALS
+KNOWN_GLOBALS = {name, true for name in pairs RESERVED_NAMES when not OTHER_GLOBALS[name]}
 
 -- when origin is passed, each copied name and function is stored in it with
 -- the node it is a copy of
