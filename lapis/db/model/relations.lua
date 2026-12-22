@@ -432,7 +432,9 @@ has_one = function(self, name, opts)
       if not (local_key) then
         local extra_key
         local_key, extra_key = self.__class:primary_keys()
-        assert(extra_key == nil, "Model " .. tostring(model_name) .. " has composite primary keys, you must specify column mapping directly with `key`")
+        if extra_key ~= nil then
+          error("Model " .. tostring(model_name) .. " has composite primary keys, you must specify column mapping directly with `key`")
+        end
       end
       clause = {
         [opts.key or tostring(self.__class:singular_name()) .. "_id"] = self[local_key]
@@ -466,7 +468,9 @@ has_one = function(self, name, opts)
       if not (local_key) then
         local extra_key
         local_key, extra_key = self.__class:primary_keys()
-        assert(extra_key == nil, "Model " .. tostring(model_name) .. " has composite primary keys, you must specify column mapping directly with `key`")
+        if extra_key ~= nil then
+          error("Model " .. tostring(model_name) .. " has composite primary keys, you must specify column mapping directly with `key`")
+        end
       end
       key = {
         [opts.key or tostring(self.__class:singular_name()) .. "_id"] = local_key

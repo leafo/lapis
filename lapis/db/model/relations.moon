@@ -312,7 +312,7 @@ has_one = (name, opts) =>
       local_key = opts.local_key
       unless local_key
         local_key, extra_key = @@primary_keys!
-        assert extra_key == nil, "Model #{model_name} has composite primary keys, you must specify column mapping directly with `key`"
+        error "Model #{model_name} has composite primary keys, you must specify column mapping directly with `key`" if extra_key != nil
 
       {
         [opts.key or "#{@@singular_name!}_id"]: @[local_key]
@@ -339,7 +339,7 @@ has_one = (name, opts) =>
       local_key = opts.local_key
       unless local_key
         local_key, extra_key = @@primary_keys!
-        assert extra_key == nil, "Model #{model_name} has composite primary keys, you must specify column mapping directly with `key`"
+        error "Model #{model_name} has composite primary keys, you must specify column mapping directly with `key`" if extra_key != nil
 
       {
         [opts.key or "#{@@singular_name!}_id"]: local_key
