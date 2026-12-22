@@ -152,9 +152,11 @@ do
   local _base_0 = {
     for_db = function(self, key)
       if type(key) == "string" then
-        return (assert(self[key], "enum does not contain key " .. tostring(key) .. " " .. tostring(debug(self))))
+        return self[key] or error("enum does not contain key " .. tostring(key) .. " " .. tostring(debug(self)))
       elseif type(key) == "number" then
-        assert(self[key], "enum does not contain val " .. tostring(key) .. " " .. tostring(debug(self)))
+        if not (self[key]) then
+          error("enum does not contain val " .. tostring(key) .. " " .. tostring(debug(self)))
+        end
         return key
       else
         return error("don't know how to handle type " .. tostring(type(key)) .. " for enum")
@@ -162,11 +164,12 @@ do
     end,
     to_name = function(self, val)
       if type(val) == "string" then
-        assert(self[val], "enum does not contain key " .. tostring(val) .. " " .. tostring(debug(self)))
+        if not (self[val]) then
+          error("enum does not contain key " .. tostring(val) .. " " .. tostring(debug(self)))
+        end
         return val
       elseif type(val) == "number" then
-        local key = self[val]
-        return (assert(key, "enum does not contain val " .. tostring(val) .. " " .. tostring(debug(self))))
+        return self[val] or error("enum does not contain val " .. tostring(val) .. " " .. tostring(debug(self)))
       else
         return error("don't know how to handle type " .. tostring(type(val)) .. " for enum")
       end

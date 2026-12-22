@@ -92,9 +92,9 @@ class Enum
   -- convert string to number, or let number pass through
   for_db: (key) =>
     if type(key) == "string"
-      (assert @[key], "enum does not contain key #{key} #{debug @}")
+      @[key] or error "enum does not contain key #{key} #{debug @}"
     elseif type(key) == "number"
-      assert @[key], "enum does not contain val #{key} #{debug @}"
+      error "enum does not contain val #{key} #{debug @}" unless @[key]
       key
     else
       error "don't know how to handle type #{type key} for enum"
@@ -102,11 +102,10 @@ class Enum
   -- convert number to string, or let string pass through
   to_name: (val) =>
     if type(val) == "string"
-      assert @[val], "enum does not contain key #{val} #{debug @}"
+      error "enum does not contain key #{val} #{debug @}" unless @[val]
       val
     elseif type(val) == "number"
-      key = @[val]
-      (assert key, "enum does not contain val #{val} #{debug @}")
+      @[val] or error "enum does not contain val #{val} #{debug @}"
     else
       error "don't know how to handle type #{type val} for enum"
 
