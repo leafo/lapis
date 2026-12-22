@@ -35,11 +35,13 @@ is_array = do
   local array_mt
 
   (v) ->
-    unless array_mt
-      import PostgresArray from require "pgmoon.arrays"
-      array_mt = PostgresArray.__base
+    mt = getmetatable v
+    return false unless mt
+    return true if mt == array_mt
 
-    getmetatable(v) == array_mt
+    import PostgresArray from require "pgmoon.arrays"
+    array_mt = PostgresArray.__base
+    mt == array_mt
 
 _is_encodable = (item) ->
   is_encodable(item) or is_array(item) or false

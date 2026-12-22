@@ -29,12 +29,17 @@ local is_array
 do
   local array_mt
   is_array = function(v)
-    if not (array_mt) then
-      local PostgresArray
-      PostgresArray = require("pgmoon.arrays").PostgresArray
-      array_mt = PostgresArray.__base
+    local mt = getmetatable(v)
+    if not (mt) then
+      return false
     end
-    return getmetatable(v) == array_mt
+    if mt == array_mt then
+      return true
+    end
+    local PostgresArray
+    PostgresArray = require("pgmoon.arrays").PostgresArray
+    array_mt = PostgresArray.__base
+    return mt == array_mt
   end
 end
 local _is_encodable
