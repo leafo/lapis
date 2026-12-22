@@ -159,7 +159,52 @@ local package_searchpath = package.searchpath or function(name, path)
   end
   return nil, table.concat(errors, "\n")
 end
+local replace_process
+replace_process = function(cmd)
+  local running_in_test
+  running_in_test = require("lapis.spec").running_in_test
+  if running_in_test() then
+    return nil, "can't replace process in test suite"
+  end
+  local shell = "/bin/sh"
+  local shell_args = {
+    "-c",
+    "exec " .. tostring(cmd)
+  }
+  io.stdout:flush()
+  io.stderr:flush()
+  local errors = { }
+  if jit then
+    local has_ffi, ffi = pcall(require, "ffi")
+    if has_ffi then
+      local _, err = pcall(function()
+        ffi.cdef("int execvp(const char *file, char *const argv[]);")
+        local execvp = ffi.cast("int (*)(const char *, char *const *)", ffi.C.execvp)
+        local argv = ffi.new("const char *[4]", {
+          shell,
+          shell_args[1],
+          shell_args[2]
+        })
+        execvp(shell, ffi.cast("char *const *", argv))
+        return "execvp failed with errno " .. tostring(ffi.errno())
+      end)
+      insert(errors, "ffi: " .. tostring(err))
+    end
+  end
+  local has_posix, unistd = pcall(require, "posix.unistd")
+  if has_posix then
+    local _, err = unistd.execp(shell, shell_args)
+    insert(errors, "luaposix: " .. tostring(err))
+  end
+  if not (next(errors)) then
+    return nil, "LuaJIT or luaposix is required to replace process"
+  end
+  local err = concat(errors, ", ")
+  io.stderr:write("WARNING: Failed to replace the lapis process, using a child process instead. Signals sent to lapis will not reach it (" .. tostring(err) .. ")\n")
+  return nil, err
+end
 return {
+  replace_process = replace_process,
   columnize = columnize,
   split = split,
   get_free_port = get_free_port,

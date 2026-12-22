@@ -147,8 +147,8 @@ local COMMANDS = {
     argparse = function(command)
       return add_environment_argument(command)
     end,
-    function(self, args)
-      return self:get_server_actions(args.environment).server(self, args)
+    function(self, args, opts)
+      return self:get_server_actions(args.environment).server(self, args, opts)
     end
   },
   {
@@ -838,7 +838,10 @@ do
       }, " ")
       return "'" .. tostring(shell_escape(luajit)) .. "' -e '" .. tostring(shell_escape(code)) .. "'"
     end,
-    execute_with_luajit = function(self, args)
+    execute_with_luajit = function(self, args, opts)
+      if opts == nil then
+        opts = { }
+      end
       if not (_VERSION == "Lua 5.1") then
         self:fail_with_message("--luajit requires lapis to be installed for Lua 5.1 or LuaJIT (currently running " .. tostring(_VERSION) .. ")")
       end
@@ -848,7 +851,11 @@ do
       if not (luajit) then
         self:fail_with_message(root)
       end
-      local status, exit_type, exit_code = os.execute(self:build_luajit_command(luajit, root, args))
+      local command = self:build_luajit_command(luajit, root, args)
+      if opts.replace_process then
+        require("lapis.cmd.util").replace_process(command)
+      end
+      local status, exit_type, exit_code = os.execute(command)
       if status == true or status == 0 then
         return 
       end
@@ -868,12 +875,15 @@ do
       end
       return self:fail_with_message("LuaJIT process crashed or could not be started (" .. tostring(reason) .. ")")
     end,
-    execute = function(self, input_args)
+    execute = function(self, input_args, opts)
+      if opts == nil then
+        opts = { }
+      end
       local args = self:parse_args(input_args)
       local action = self:get_command(args.command)
       assert(action, "Failed to find command: " .. tostring(args.command))
       if args.luajit and not package.loaded["lapis.cmd.luajit_child"] then
-        return self:execute_with_luajit(input_args)
+        return self:execute_with_luajit(input_args, opts)
       end
       if args.dir then
         local lfs = require("lfs")
@@ -891,9 +901,9 @@ do
         args.environment = default_environment()
       end
       local fn = assert(action[1], "command `" .. tostring(args.command) .. "' not implemented")
-      return fn(self, args)
+      return fn(self, args, opts)
     end,
-    execute_safe = function(self, args)
+    execute_safe = function(self, args, opts)
       local trace = false
       for _index_0 = 1, #args do
         local v = args[_index_0]
@@ -904,10 +914,10 @@ do
       local running_in_test
       running_in_test = require("lapis.spec").running_in_test
       if trace or running_in_test() then
-        return self:execute(args)
+        return self:execute(args, opts)
       end
       return xpcall(function()
-        return self:execute(args)
+        return self:execute(args, opts)
       end, function(err)
         err = err:match("^.-:.-:.(.*)$") or err
         local msg = colors("%{bright red}Error:%{reset} " .. tostring(err))

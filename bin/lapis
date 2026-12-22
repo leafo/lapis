@@ -1,6 +1,6 @@
 #!/usr/bin/env lua
 
 local cmd = require "lapis.cmd.actions"
-cmd.execute(arg)
+cmd.execute(arg, { replace_process = true })
 
 -- vim: set filetype=lua:

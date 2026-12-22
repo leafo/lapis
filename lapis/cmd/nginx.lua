@@ -63,9 +63,12 @@ do
       local status = self:exec(cmd)
       return status == true or status == 0
     end,
-    start_nginx = function(self, background)
+    start_nginx = function(self, background, replace_process)
       if background == nil then
         background = false
+      end
+      if replace_process == nil then
+        replace_process = false
       end
       local nginx = self:find_nginx()
       if not (nginx) then
@@ -75,6 +78,8 @@ do
       local cmd = "'" .. tostring(shell_escape(nginx)) .. "' -p " .. tostring(self:nginx_prefix()) .. " -c '" .. tostring(shell_escape(path.filename(self.compiled_config_path))) .. "'"
       if background then
         cmd = cmd .. " > /dev/null 2>&1 &"
+      elseif replace_process then
+        require("lapis.cmd.util").replace_process(cmd)
       end
       return self:exec(cmd)
     end,

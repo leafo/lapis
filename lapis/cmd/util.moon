@@ -95,4 +95,50 @@ package_searchpath = package.searchpath or (name, path) ->
 
   nil, table.concat errors, "\n"
 
-{ :columnize, :split, :get_free_port, :default_environment, :parse_flags, :package_searchpath }
+-- Replace the current process with a shell command, so that signals and the exit
+-- status go directly to and from the command. Uses LuaJIT's ffi or luaposix.
+-- Only returns if the process could not be replaced: nil and an error message.
+-- Writes a warning if replacing the process is supported but failed
+replace_process = (cmd) ->
+  import running_in_test from require "lapis.spec"
+  return nil, "can't replace process in test suite" if running_in_test!
+
+  -- the same shell that os.execute uses
+  shell = "/bin/sh"
+  -- exec makes the shell replace itself with the command
+  shell_args = { "-c", "exec #{cmd}" }
+
+  -- buffered output is lost when the process is replaced
+  io.stdout\flush!
+  io.stderr\flush!
+
+  errors = {}
+
+  if jit
+    has_ffi, ffi = pcall require, "ffi"
+    if has_ffi
+      _, err = pcall ->
+        ffi.cdef "int execvp(const char *file, char *const argv[]);"
+        -- LuaJIT keeps the first declaration of a function, and other code may have
+        -- declared it with different argument types
+        execvp = ffi.cast "int (*)(const char *, char *const *)", ffi.C.execvp
+        -- the extra element is the NULL terminator
+        argv = ffi.new "const char *[4]", { shell, shell_args[1], shell_args[2] }
+        execvp shell, ffi.cast "char *const *", argv
+        "execvp failed with errno #{ffi.errno!}"
+
+      insert errors, "ffi: #{err}"
+
+  has_posix, unistd = pcall require, "posix.unistd"
+  if has_posix
+    _, err = unistd.execp shell, shell_args
+    insert errors, "luaposix: #{err}"
+
+  unless next errors
+    return nil, "LuaJIT or luaposix is required to replace process"
+
+  err = concat errors, ", "
+  io.stderr\write "WARNING: Failed to replace the lapis process, using a child process instead. Signals sent to lapis will not reach it (#{err})\n"
+  nil, err
+
+{ :replace_process, :columnize, :split, :get_free_port, :default_environment, :parse_flags, :package_searchpath }

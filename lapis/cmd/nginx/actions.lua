@@ -23,7 +23,10 @@ return {
       "nginx.mime_types"
     })
   end,
-  server = function(self, args)
+  server = function(self, args, opts)
+    if opts == nil then
+      opts = { }
+    end
     local find_nginx, start_nginx, write_config_for
     do
       local _obj_0 = require("lapis.cmd.nginx")
@@ -36,6 +39,6 @@ return {
       self:fail_with_message("Unable to find an OpenResty installation on your system. The LAPIS_OPENRESTY environment variable can be used to directly specify the path of the OpenResty binary")
     end
     write_config_for(environment)
-    return start_nginx()
+    return start_nginx(false, opts.replace_process)
   end
 }

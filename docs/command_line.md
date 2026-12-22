@@ -153,6 +153,17 @@ the server (where `nginx` is the path to the located OpenResty installation):
 $ nginx -p "$(pwd)"/ -c "nginx.conf.compiled"
 ```
 
+If Lapis is running with LuaJIT, or the `luaposix` module is installed, then the
+`lapis` process is replaced by nginx, and signals sent to it go directly to
+nginx. Otherwise nginx runs as a child process, and it will keep running if only
+the `lapis` process is stopped. Install `luaposix` if you use `lapis server` as
+the main process of a container, or with a process supervisor that only signals
+the process it started:
+
+```bash
+$ luarocks install luaposix
+```
+
 
 #### Cqueues Server
 

@@ -115,8 +115,8 @@ COMMANDS = {
     argparse: (command) ->
       add_environment_argument command
 
-    (args) =>
-      @get_server_actions(args.environment).server @, args
+    (args, opts) =>
+      @get_server_actions(args.environment).server @, args, opts
   }
 
   {
@@ -693,7 +693,7 @@ class CommandRunner
 
     "'#{shell_escape luajit}' -e '#{shell_escape code}'"
 
-  execute_with_luajit: (args) =>
+  execute_with_luajit: (args, opts={}) =>
     -- LuaJIT can only load C modules that are built for Lua 5.1
     unless _VERSION == "Lua 5.1"
       @fail_with_message "--luajit requires lapis to be installed for Lua 5.1 or LuaJIT (currently running #{_VERSION})"
@@ -703,7 +703,11 @@ class CommandRunner
     unless luajit
       @fail_with_message root
 
-    status, exit_type, exit_code = os.execute @build_luajit_command luajit, root, args
+    command = @build_luajit_command luajit, root, args
+    if opts.replace_process
+      require("lapis.cmd.util").replace_process command
+
+    status, exit_type, exit_code = os.execute command
 
     -- os.execute returns the exit status in Lua 5.1, and a success boolean when
     -- LuaJIT is built with 5.2 compatibility
@@ -723,7 +727,10 @@ class CommandRunner
 
     @fail_with_message "LuaJIT process crashed or could not be started (#{reason})"
 
-  execute: (input_args) =>
+  -- opts.replace_process: allow the command to replace the current process, in
+  -- which case this function does not return. It is not passed on to commands
+  -- that are executed by other commands
+  execute: (input_args, opts={}) =>
     args = @parse_args input_args
     action = @get_command args.command
 
@@ -731,7 +738,7 @@ class CommandRunner
 
     -- this happens before --dir is applied since the child process also applies it
     if args.luajit and not package.loaded["lapis.cmd.luajit_child"]
-      return @execute_with_luajit input_args
+      return @execute_with_luajit input_args, opts
 
     if args.dir
       lfs = require "lfs"
@@ -750,9 +757,9 @@ class CommandRunner
       args.environment = default_environment!
 
     fn = assert(action[1], "command `#{args.command}' not implemented")
-    fn @, args
+    fn @, args, opts
 
-  execute_safe: (args) =>
+  execute_safe: (args, opts) =>
     trace = false
 
     for v in *args
@@ -761,10 +768,10 @@ class CommandRunner
     import running_in_test from require "lapis.spec"
 
     if trace or running_in_test!
-      return @execute args
+      return @execute args, opts
 
     xpcall(
-      -> @execute args
+      -> @execute args, opts
       (err) ->
         err = err\match("^.-:.-:.(.*)$") or err
         msg = colors "%{bright red}Error:%{reset} #{err}"

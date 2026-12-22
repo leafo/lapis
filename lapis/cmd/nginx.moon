@@ -72,7 +72,9 @@ class NginxRunner
     -- returns the exit code (0 on success), 5.2+ returns a success boolean
     status == true or status == 0
 
-  start_nginx: (background=false) =>
+  -- replace_process: run nginx in place of the current process when possible, in
+  -- which case this function does not return
+  start_nginx: (background=false, replace_process=false) =>
     nginx = @find_nginx!
     return nil, "can't find nginx" unless nginx
 
@@ -82,6 +84,8 @@ class NginxRunner
 
     if background
       cmd = cmd .. " > /dev/null 2>&1 &"
+    elseif replace_process
+      require("lapis.cmd.util").replace_process cmd
 
     @exec cmd
 

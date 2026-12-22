@@ -1,6 +1,7 @@
--- load generator templates while in the project directory, the generate
--- tests run in a temporary directory where this checkout isn't on the path
+-- load these modules while in the project directory, the command tests run in a
+-- temporary directory where this checkout isn't on the path
 require "lapis.cmd.templates.spec"
+require "lapis.cmd.nginx.actions"
 
 nginx = require "lapis.cmd.nginx"
 
@@ -107,6 +108,25 @@ hello: what's up]], compiled
 
     compiled = nginx.compile_etlua_config "thing: <%- cool %>"
     assert.same "env LAPIS_ENVIRONMENT;\nthing: #{val}", compiled
+
+  it "only replaces process when starting in foreground", ->
+    util = require "lapis.cmd.util"
+    stub util, "replace_process"
+
+    runner = nginx.NginxRunner {
+      find_nginx: => "/openresty/nginx"
+      prepare_runtime: =>
+      exec: =>
+    }
+
+    runner\start_nginx!
+    runner\start_nginx true, true
+    assert.stub(util.replace_process).was_not.called!
+
+    runner\start_nginx false, true
+    assert.stub(util.replace_process).was.called 1
+    command = util.replace_process.calls[1].vals[1]
+    assert.same 1, (command\find "'/openresty/nginx' -p ", 1, true)
 
   describe "OpenResty path with spaces", ->
     import NginxRunner from nginx
@@ -348,6 +368,51 @@ describe "lapis.cmd.actions.execute", ->
         "app.lua", "config.lua", "mime.types", "models.lua", "nginx.conf", "nginx.conf.compiled"
       }
 
+  describe "replace_process option", ->
+    local snapshot, old_version
+
+    before_each ->
+      snapshot = assert\snapshot!
+      old_version = _G._VERSION
+      _G._VERSION = "Lua 5.1"
+
+      stub(nginx, "find_nginx").returns "/openresty/nginx"
+      stub nginx, "write_config_for"
+      stub nginx, "start_nginx"
+      stub(nginx, "find_luajit").returns "/openresty/luajit/bin/luajit", "/openresty/"
+      stub(os, "execute").returns 0
+
+    after_each ->
+      snapshot\revert!
+      _G._VERSION = old_version
+
+    it "only lets server replace process when option is set", ->
+      cmd.execute { "server" }
+      assert.stub(nginx.start_nginx).was.called_with false, nil
+
+      cmd.execute { "server" }, replace_process: true
+      assert.stub(nginx.start_nginx).was.called_with false, true
+
+    it "only lets simulate --luajit replace process when option is set", ->
+      util = require "lapis.cmd.util"
+      stub util, "replace_process"
+
+      cmd.execute { "simulate", "--luajit", "/" }
+      assert.stub(util.replace_process).was_not.called!
+
+      cmd.execute { "simulate", "--luajit", "/" }, replace_process: true
+      assert.stub(util.replace_process).was.called 1
+
+    it "doesn't pass option to nested commands", ->
+      command = cmd.get_command "debug"
+      old_action = command[1]
+      command[1] = => @execute { "server" }
+      cmd.execute { "debug" }, replace_process: true
+      command[1] = old_action
+
+      assert.stub(nginx.start_nginx).was.called 1
+      assert.stub(nginx.start_nginx).was.called_with false, nil
+
   describe "simulate --luajit", ->
     local snapshot, old_version
 
@@ -518,6 +583,101 @@ describe "lapis.cmd.actions.execute", ->
       assert loadfile("spec-tmp-app-dev-1.rockspec")
 
 describe "lapis.cmd.util", ->
+  describe "replace_process", ->
+    import replace_process from require "lapis.cmd.util"
+    import shell_escape from require "lapis.cmd.path"
+
+    it "doesn't replace the test suite", ->
+      assert.same {nil, "can't replace process in test suite"}, { replace_process "true" }
+
+    -- the path of the interpreter running the test suite
+    current_interpreter = ->
+      idx = 0
+      while arg[idx - 1]
+        idx -= 1
+      arg[idx]
+
+    -- run code in a new process
+    -- setup: shell commands to run before starting the interpreter
+    run_lua = (code, setup="", interpreter=current_interpreter!) ->
+      code = table.concat {
+        -- load lapis from this checkout ahead of any installed version
+        ("package.path = %q")\format "./?.lua;#{package.path}"
+        ("package.cpath = %q")\format package.cpath
+        code
+      }, " "
+
+      -- the interpreter is located first since setup may change PATH
+      command = "lua_bin=$(command -v '#{shell_escape interpreter}'); #{setup} exec \"$lua_bin\" -e '#{shell_escape code}'"
+      handle = io.popen "/bin/sh -c '#{shell_escape command}' 2>&1; echo $?"
+      with handle\read "*a"
+        handle\close!
+
+    can_replace = jit or pcall require, "posix.unistd"
+
+    it "runs command with same process id and exit status", ->
+      return pending "requires LuaJIT or luaposix" unless can_replace
+
+      output = run_lua [[
+        io.write("buffered ")
+        require("lapis.cmd.util").replace_process("sh -c 'echo $$; exit 7'")
+        print("not replaced")
+      ]], "echo $$;"
+
+      before, after, status = output\match "^(%d+)\nbuffered (%d+)\n(%d+)\n$"
+      assert.truthy before, output
+      assert.same before, after
+      assert.same "7", status
+
+    it "runs command when shell isn't in PATH", ->
+      return pending "requires LuaJIT or luaposix" unless can_replace
+
+      output = run_lua [[
+        require("lapis.cmd.util").replace_process("/bin/echo replaced")
+        print("not replaced")
+      ]], "PATH=/missing;"
+
+      assert.same "replaced\n0\n", output
+
+    it "runs command when execvp is already declared with other types", ->
+      luajit = if jit
+        current_interpreter!
+      elseif _VERSION == "Lua 5.1"
+        (nginx.find_luajit!)
+
+      return pending "requires LuaJIT" unless luajit
+
+      output = run_lua [[
+        require("ffi").cdef("int execvp(const char *file, const char **argv);")
+        package.preload["posix.unistd"] = function() error("not available") end
+        require("lapis.cmd.util").replace_process("echo replaced")
+        print("not replaced")
+      ]], nil, luajit
+
+      assert.same "replaced\n0\n", output
+
+    it "warns when process can't be replaced", ->
+      return pending "requires LuaJIT or luaposix" unless can_replace
+
+      -- the command is too large to be passed as an argument
+      output = run_lua [[
+        local _, err = require("lapis.cmd.util").replace_process("echo " .. ("x"):rep(5000000))
+        print("error: " .. err)
+      ]]
+
+      warning, err = output\match "^WARNING: Failed to replace the lapis process, .-%((.*)%)\nerror: (.-)\n0\n$"
+      assert.truthy warning, output
+      assert.same warning, err
+
+    it "doesn't warn when replacing process is not supported", ->
+      output = run_lua [[
+        jit = nil
+        package.preload["posix.unistd"] = function() error("not available") end
+        print(select(2, require("lapis.cmd.util").replace_process("echo replaced")))
+      ]]
+
+      assert.same "LuaJIT or luaposix is required to replace process\n0\n", output
+
   it "columnizes", ->
     import columnize from require "lapis.cmd.util"
 
