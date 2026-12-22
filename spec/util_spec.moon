@@ -588,6 +588,19 @@ describe "lapis.util", ->
     assert.equal "yeah", mod.hello_world
     assert.equal "yeah", mod.HelloWorld
 
+  it "should search only once per prefix when underscore leaves the name unchanged", ->
+    searchers = package.searchers or package.loaders
+    attempts = {}
+    table.insert searchers, 1, (name) ->
+      table.insert attempts, name
+
+    mod = util.autoload "things", "wings"
+    result = mod.missing
+    table.remove searchers, 1
+
+    assert.equal nil, result
+    assert.same {"things.missing", "wings.missing"}, attempts
+
   it "should remember a bounded number of autoload misses", ->
     mod = util.autoload "things"
     assert.equal nil, mod.late_thing
