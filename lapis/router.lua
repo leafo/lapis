@@ -335,8 +335,28 @@ do
       return pattern, flags, chunks
     end,
     fill_path = (function()
+      local get_var
+      get_var = function(params, param_name, route_name)
+        local val = params and params[param_name]
+        if val == nil then
+          return 
+        end
+        if "table" == type(val) then
+          do
+            local get_key = val.url_key
+            if get_key then
+              return get_key(val, route_name, param_name) or ""
+            else
+              local obj_name = val.__class and val.__class.__name or type(val)
+              return error("lapis.router: attmpted to generate route parameter for object without 'url_key' method: " .. tostring(obj_name))
+            end
+          end
+        else
+          return val
+        end
+      end
       local compile_chunks
-      compile_chunks = function(buffer, chunks, get_var)
+      compile_chunks = function(buffer, chunks, params, route_name)
         local filled_vars = 0
         for _index_0 = 1, #chunks do
           local instruction = chunks[_index_0]
@@ -350,14 +370,14 @@ do
             else
               var_name = instruction[2]
             end
-            local var_value = get_var(var_name)
+            local var_value = get_var(params, var_name, route_name)
             if var_value ~= nil then
               filled_vars = filled_vars + 1
               buffer[#buffer + 1] = var_value
             end
           elseif "optional" == _exp_0 then
             local pos = #buffer
-            local optional_filled = compile_chunks(buffer, instruction[2], get_var)
+            local optional_filled = compile_chunks(buffer, instruction[2], params, route_name)
             if optional_filled == 0 then
               for i = #buffer, pos + 1, -1 do
                 buffer[i] = nil
@@ -370,28 +390,8 @@ do
         return filled_vars
       end
       return function(self, chunks, params, route_name)
-        local get_var
-        get_var = function(param_name)
-          local val = params and params[param_name]
-          if val == nil then
-            return 
-          end
-          if "table" == type(val) then
-            do
-              local get_key = val.url_key
-              if get_key then
-                return get_key(val, route_name, param_name) or ""
-              else
-                local obj_name = val.__class and val.__class.__name or type(val)
-                return error("lapis.router: attmpted to generate route parameter for object without 'url_key' method: " .. tostring(obj_name))
-              end
-            end
-          else
-            return val
-          end
-        end
         local b = { }
-        compile_chunks(b, chunks, get_var)
+        compile_chunks(b, chunks, params, route_name)
         return table.concat(b)
       end
     end)(),

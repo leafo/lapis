@@ -249,7 +249,20 @@ class Router
     pattern, flags, chunks
 
   fill_path: do
-    compile_chunks = (buffer, chunks, get_var) ->
+    get_var = (params, param_name, route_name) ->
+      val = params and params[param_name]
+      return if val == nil
+
+      if "table" == type val
+        if get_key = val.url_key
+          get_key(val, route_name, param_name) or ""
+        else
+          obj_name = val.__class and val.__class.__name or type(val)
+          error "lapis.router: attmpted to generate route parameter for object without 'url_key' method: #{obj_name}"
+      else
+        val
+
+    compile_chunks = (buffer, chunks, params, route_name) ->
       filled_vars = 0
 
       for instruction in *chunks
@@ -262,14 +275,14 @@ class Router
             else
               instruction[2]
 
-            var_value = get_var var_name
+            var_value = get_var params, var_name, route_name
 
             if var_value != nil
               filled_vars += 1
               buffer[#buffer +  1] = var_value
           when "optional"
             pos = #buffer
-            optional_filled = compile_chunks buffer, instruction[2], get_var
+            optional_filled = compile_chunks buffer, instruction[2], params, route_name
 
             if optional_filled == 0
               -- remove anything written
@@ -282,21 +295,8 @@ class Router
       filled_vars
 
     (chunks, params, route_name) =>
-      get_var = (param_name) ->
-        val = params and params[param_name]
-        return if val == nil
-
-        if "table" == type val
-          if get_key = val.url_key
-            get_key(val, route_name, param_name) or ""
-          else
-            obj_name = val.__class and val.__class.__name or type(val)
-            error "lapis.router: attmpted to generate route parameter for object without 'url_key' method: #{obj_name}"
-        else
-          val
-
       b = {}
-      compile_chunks b, chunks, get_var
+      compile_chunks b, chunks, params, route_name
       table.concat b
 
   url_for: (name, params, query) =>
