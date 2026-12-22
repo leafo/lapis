@@ -277,7 +277,11 @@ build_helpers = function(escape_literal, escape_identifier)
           if "string" == _exp_0 or "table" == _exp_0 then
             local field
             if type(k) == "table" then
-              assert(is_raw(k) or is_list(k), "db.encode_clause: got unknown table as key: " .. tostring(require("moon").dump(k)))
+              if not (is_raw(k) or is_list(k)) then
+                local flatten_params
+                flatten_params = require("lapis.logging").flatten_params
+                error("db.encode_clause: got unknown table as key, expected db.raw or db.list: " .. tostring(flatten_params(k)))
+              end
               field = k
             elseif opts and opts.table_name then
               field = raw(tostring(escape_identifier(opts.table_name)) .. "." .. tostring(escape_identifier(k)))
