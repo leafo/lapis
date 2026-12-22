@@ -66,7 +66,7 @@ class NginxRunner
 
     @prepare_runtime!
 
-    cmd = nginx .. " -t -p #{@nginx_prefix!} -c '#{shell_escape path.filename @compiled_config_path}'"
+    cmd = "'#{shell_escape nginx}' -t -p #{@nginx_prefix!} -c '#{shell_escape path.filename @compiled_config_path}'"
     status = @exec cmd
     -- os.execute's return value differs between Lua versions: LuaJIT/5.1
     -- returns the exit code (0 on success), 5.2+ returns a success boolean
@@ -78,7 +78,7 @@ class NginxRunner
 
     @prepare_runtime!
 
-    cmd = nginx .. " -p #{@nginx_prefix!} -c '#{shell_escape path.filename @compiled_config_path}'"
+    cmd = "'#{shell_escape nginx}' -p #{@nginx_prefix!} -c '#{shell_escape path.filename @compiled_config_path}'"
 
     if background
       cmd = cmd .. " > /dev/null 2>&1 &"
@@ -117,6 +117,10 @@ class NginxRunner
         @_nginx_path = to_check
         return @_nginx_path
 
+      unless to_check == "" or @_warned_openresty_path
+        @_warned_openresty_path = true
+        io.stderr\write "WARNING: LAPIS_OPENRESTY is not an OpenResty binary, searching default locations instead: #{to_check}\n"
+
     for nginx_bin in *@nginx_bins
       for prefix in *@nginx_search_paths
         to_check = "#{prefix}#{nginx_bin}"
@@ -127,9 +131,9 @@ class NginxRunner
 
   -- test if bath to binary is an openresty binary (instead of nginx one)
   check_binary_is_openresty: (path) =>
-    cmd = "#{path} -v 2>&1"
+    cmd = "'#{shell_escape path}' -v 2>&1"
     handle = io.popen cmd
-    out = handle\read!
+    out = handle\read "*a"
     handle\close!
 
     matched = out\match"^nginx version: ngx_openresty/" or
@@ -145,11 +149,12 @@ class NginxRunner
     nginx = @find_nginx!
     return nil, "can't find OpenResty installation" unless nginx
 
-    handle = io.popen "#{nginx} -V 2>&1"
+    handle = io.popen "'#{shell_escape nginx}' -V 2>&1"
     out = handle\read "*a"
     handle\close!
 
-    prefix = out\match "%-%-prefix=([^%s']+)"
+    -- nginx quotes configure arguments that contain spaces
+    prefix = out\match("%-%-prefix='([^']+)'") or out\match "%-%-prefix=([^%s']+)"
     return nil, "can't determine OpenResty prefix from `#{nginx} -V`" unless prefix
 
     root = path.up(prefix) or ""

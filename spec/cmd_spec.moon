@@ -108,6 +108,81 @@ hello: what's up]], compiled
     compiled = nginx.compile_etlua_config "thing: <%- cool %>"
     assert.same "env LAPIS_ENVIRONMENT;\nthing: #{val}", compiled
 
+  describe "OpenResty path with spaces", ->
+    import NginxRunner from nginx
+    path = require "lapis.cmd.path"
+
+    local dir, bin, env_path
+
+    write_executable = (fname, content) ->
+      path.write_file fname, content
+      os.execute "chmod +x '#{path.shell_escape fname}'"
+
+    before_each ->
+      dir = os.tmpname!
+      os.remove dir
+      bin = "#{dir}/it's open resty/nginx/sbin/nginx"
+      path.mkdir path.basepath bin
+
+      -- fake nginx that writes its arguments to a file next to it
+      write_executable bin, [[#!/bin/sh
+case "$1" in
+  -v) echo "nginx version: openresty/1.0" >&2 ;;
+  -V) echo "configure arguments: --prefix='$FAKE_PREFIX' --with-debug" >&2 ;;
+  *) echo "$@" > "$0.args" ;;
+esac
+]]
+
+      env_path = bin
+      getenv = os.getenv
+      stub(os, "getenv").invokes (name) ->
+        if name == "LAPIS_OPENRESTY"
+          env_path
+        else
+          getenv name
+
+    after_each ->
+      os.execute "rm -r '#{path.shell_escape dir}'"
+
+    it "finds binary", ->
+      assert.same bin, NginxRunner!\find_nginx!
+
+    it "runs binary to test config and start server", ->
+      runner = NginxRunner base_path: "#{dir}/app"
+
+      assert.true runner\test_config!
+      assert.same "-t -p #{dir}/app -c nginx.conf.compiled\n", path.read_file "#{bin}.args"
+
+      runner\start_nginx!
+      assert.same "-p #{dir}/app -c nginx.conf.compiled\n", path.read_file "#{bin}.args"
+
+    it "finds luajit", ->
+      root = "#{dir}/open resty"
+      path.mkdir "#{root}/luajit/bin"
+      write_executable "#{root}/luajit/bin/luajit", "#!/bin/sh\n"
+
+      content = path.read_file(bin)\gsub "$FAKE_PREFIX", -> "#{root}/nginx"
+      path.write_file bin, content
+
+      luajit = assert NginxRunner!\find_luajit!
+      assert.same "#{root}/luajit/bin/luajit", luajit
+
+    it "warns once and searches default locations when binary is invalid", ->
+      env_path = "#{dir}/missing nginx"
+      warnings = {}
+      old_stderr = io.stderr
+      io.stderr = write: (msg) => table.insert warnings, msg
+
+      runner = NginxRunner nginx_bins: {}
+      first, second = runner\find_nginx!, runner\find_nginx!
+      io.stderr = old_stderr
+
+      assert.nil first
+      assert.nil second
+      assert.same {
+        "WARNING: LAPIS_OPENRESTY is not an OpenResty binary, searching default locations instead: #{env_path}\n"
+      }, warnings
+
 describe "lapis.cmd.actions", ->
   import get_command, command_runner, execute from require "lapis.cmd.actions"
 

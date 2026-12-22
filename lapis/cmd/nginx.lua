@@ -59,7 +59,7 @@ do
         return nil, "can't find nginx"
       end
       self:prepare_runtime()
-      local cmd = nginx .. " -t -p " .. tostring(self:nginx_prefix()) .. " -c '" .. tostring(shell_escape(path.filename(self.compiled_config_path))) .. "'"
+      local cmd = "'" .. tostring(shell_escape(nginx)) .. "' -t -p " .. tostring(self:nginx_prefix()) .. " -c '" .. tostring(shell_escape(path.filename(self.compiled_config_path))) .. "'"
       local status = self:exec(cmd)
       return status == true or status == 0
     end,
@@ -72,7 +72,7 @@ do
         return nil, "can't find nginx"
       end
       self:prepare_runtime()
-      local cmd = nginx .. " -p " .. tostring(self:nginx_prefix()) .. " -c '" .. tostring(shell_escape(path.filename(self.compiled_config_path))) .. "'"
+      local cmd = "'" .. tostring(shell_escape(nginx)) .. "' -p " .. tostring(self:nginx_prefix()) .. " -c '" .. tostring(shell_escape(path.filename(self.compiled_config_path))) .. "'"
       if background then
         cmd = cmd .. " > /dev/null 2>&1 &"
       end
@@ -125,6 +125,10 @@ do
             self._nginx_path = to_check
             return self._nginx_path
           end
+          if not (to_check == "" or self._warned_openresty_path) then
+            self._warned_openresty_path = true
+            io.stderr:write("WARNING: LAPIS_OPENRESTY is not an OpenResty binary, searching default locations instead: " .. tostring(to_check) .. "\n")
+          end
         end
       end
       local _list_0 = self.nginx_bins
@@ -142,9 +146,9 @@ do
       end
     end,
     check_binary_is_openresty = function(self, path)
-      local cmd = tostring(path) .. " -v 2>&1"
+      local cmd = "'" .. tostring(shell_escape(path)) .. "' -v 2>&1"
       local handle = io.popen(cmd)
-      local out = handle:read()
+      local out = handle:read("*a")
       handle:close()
       local matched = out:match("^nginx version: ngx_openresty/") or out:match("^nginx version: openresty/")
       if matched then
@@ -156,10 +160,10 @@ do
       if not (nginx) then
         return nil, "can't find OpenResty installation"
       end
-      local handle = io.popen(tostring(nginx) .. " -V 2>&1")
+      local handle = io.popen("'" .. tostring(shell_escape(nginx)) .. "' -V 2>&1")
       local out = handle:read("*a")
       handle:close()
-      local prefix = out:match("%-%-prefix=([^%s']+)")
+      local prefix = out:match("%-%-prefix='([^']+)'") or out:match("%-%-prefix=([^%s']+)")
       if not (prefix) then
         return nil, "can't determine OpenResty prefix from `" .. tostring(nginx) .. " -V`"
       end
