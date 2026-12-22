@@ -1,5 +1,6 @@
 
 ngx_stack = require "lapis.spec.stack"
+unpack = unpack or table.unpack
 
 describe "nginx.context", ->
   before_each ->
@@ -185,3 +186,99 @@ describe "nginx.context", ->
       set_perf "counter", 20
       increment_perf "counter", 5
       assert.same { performance: { counter: 25 } }, ngx.ctx
+
+describe "lapis.nginx", ->
+  describe "params_post", ->
+    local original_upload, upload_chunks, headers, post_args
+
+    before_each ->
+      upload_chunks = nil
+      headers = {}
+      post_args = {}
+
+      original_upload = package.loaded["resty.upload"]
+      package.loaded["resty.upload"] = {
+        new: =>
+          return nil, "no multipart body" unless upload_chunks
+          idx = 0
+          {
+            set_timeout: =>
+            read: =>
+              idx += 1
+              unpack upload_chunks[idx]
+          }
+      }
+
+      ngx_stack.push {
+        ctx: {}
+        var: {}
+        req: {
+          get_headers: -> headers
+          read_body: ->
+          get_post_args: -> post_args
+        }
+      }
+
+    after_each ->
+      ngx_stack.pop!
+      package.loaded["resty.upload"] = original_upload
+
+    get_params = (content_type) ->
+      headers["content-type"] = content_type
+      require("lapis.nginx").build_request!.params_post
+
+    for content_type in *{
+      "application/x-www-form-urlencoded"
+      "application/x-www-form-urlencoded; charset=UTF-8"
+      "Application/X-WWW-Form-Urlencoded"
+    }
+      it "parses form body for #{content_type}", ->
+        post_args = { color: "blue", size: {"1", "2"} }
+        assert.same { color: "blue", size: "2" }, get_params content_type
+
+    for content_type in *{
+      "multipart/form-data; boundary=abc"
+      "Multipart/Form-Data; boundary=abc"
+    }
+      it "parses multipart body for #{content_type}", ->
+        post_args = { wrong: "parser" }
+        upload_chunks = {
+          {"header", {"Content-Disposition", 'form-data; name="color"'}}
+          {"body", "bl"}
+          {"body", "ue"}
+          {"part_end"}
+          {"header", {"Content-Disposition", 'form-data; name="avatar"; filename="me.png"'}}
+          {"header", {"Content-Type", "image/png"}}
+          {"body", "imagedata"}
+          {"part_end"}
+          {"eof"}
+        }
+
+        assert.same {
+          color: "blue"
+          avatar: {
+            name: "avatar"
+            filename: "me.png"
+            "content-type": "image/png"
+            content: "imagedata"
+          }
+        }, get_params content_type
+
+    it "returns empty params when multipart body can't be read", ->
+      assert.same {}, get_params "multipart/form-data; boundary=abc"
+
+    it "doesn't parse body for other content types", ->
+      post_args = { wrong: "parser" }
+      upload_chunks = { {"eof"} }
+
+      assert.same {}, get_params "application/json"
+      assert.same {}, get_params "applicationxx-www-form-urlencoded"
+      assert.same {}, get_params ""
+      assert.same {}, get_params nil
+
+    it "doesn't parse body when content type is sent multiple times", ->
+      post_args = { wrong: "parser" }
+      assert.same {}, get_params {
+        "application/x-www-form-urlencoded"
+        "application/x-www-form-urlencoded"
+      }
