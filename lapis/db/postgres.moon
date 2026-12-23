@@ -286,6 +286,14 @@ configure = (pool_name, config) ->
           logger.query "#{pool_name}: #{str}", query_time
 
     if not res and err
+      -- a connection that pgmoon has closed is dropped so the next query
+      -- connects again
+      if pgmoon.closed
+        if use_nginx and ctx_name
+          ngx.ctx[ctx_name] = nil if ngx.ctx[ctx_name] == pgmoon
+        elseif pgmoon_conn == pgmoon
+          pgmoon_conn = nil
+
       error "#{str}\n#{err}"
     res
 

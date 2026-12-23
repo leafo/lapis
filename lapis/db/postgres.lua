@@ -310,6 +310,15 @@ configure = function(pool_name, config)
       end
     end
     if not res and err then
+      if pgmoon.closed then
+        if use_nginx and ctx_name then
+          if ngx.ctx[ctx_name] == pgmoon then
+            ngx.ctx[ctx_name] = nil
+          end
+        elseif pgmoon_conn == pgmoon then
+          pgmoon_conn = nil
+        end
+      end
       error(tostring(str) .. "\n" .. tostring(err))
     end
     return res
